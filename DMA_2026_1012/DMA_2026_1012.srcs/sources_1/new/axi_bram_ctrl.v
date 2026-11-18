@@ -19,6 +19,9 @@ module axi_bram_ctrl(
     input capture_done,
     input config_busy,
     input [15:0] active_config_epoch,
+    input [31:0] status_frame_drop_count,
+    input status_fft_overflow,
+    input status_rfdc_mismatch,
     output reg [15:0] dds_phase_step_h,
     output reg [15:0] dds_phase_step_l,
     output reg [3:0] dma_mode,
@@ -541,6 +544,10 @@ always @(posedge axi_bram_clk) begin
             'h4c: axi_bram_rd_dout <= {31'd0, r2_config_busy};
             // 0x134: epoch currently selected by the PL frame-boundary latch.
             'h4d: axi_bram_rd_dout <= {16'd0, r2_active_config_epoch};
+            // 0x138: cumulative frame drops reported by the frame controller.
+            'h4e: axi_bram_rd_dout <= status_frame_drop_count;
+            // 0x13C: bit0 = FFT input FIFO overflow, bit1 = RFADC I/Q valid skew.
+            'h4f: axi_bram_rd_dout <= {30'd0, status_rfdc_mismatch, status_fft_overflow};
             default: axi_bram_rd_dout <= 32'd0;
         endcase
     end

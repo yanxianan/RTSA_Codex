@@ -87,7 +87,12 @@ module spectrum_engine #(
     input  wire         m_axis_data_tready,
     output wire [63:0]  m_axis_data_tdata,
     output wire         m_axis_data_tvalid,
-    output wire         m_axis_data_tlast
+    output wire         m_axis_data_tlast,
+
+    // 数据通路丢帧与溢出计数，供PS通过寄存器读取。
+    output wire [31:0]  status_frame_drop_count,
+    output wire         status_fft_overflow,
+    output wire         status_rfdc_mismatch
 );
 
 localparam [3:0] MODE_IDLE = 4'd0;
@@ -262,5 +267,12 @@ trigger_module u_trigger_module (
     .capture_done        (capture_done),
     .captured_sample_num (captured_sample_num)
 );
+
+// -------------------------------------------------------------------------
+// 状态输出：把组帧丢帧、FFT输入FIFO溢出和RFADC I/Q有效错位暴露给PS寄存器。
+// -------------------------------------------------------------------------
+assign status_frame_drop_count = frame_drop_count;
+assign status_fft_overflow     = fft_fifo_overflow_sticky;
+assign status_rfdc_mismatch    = rfdc_valid_mismatch;
 
 endmodule

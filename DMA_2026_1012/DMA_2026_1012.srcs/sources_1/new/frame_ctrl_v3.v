@@ -119,8 +119,14 @@ wire next_frame_due = frame_config_valid && !first_frame_pending &&
                       (hop_sample_count == (frame_hop - 1'b1));
 
 wire frame_due_event   = first_frame_due || next_frame_due;
+// The last read cycle must be able to admit the next frame.  With 0 % overlap
+// (CIC bypass) the next frame becomes due on exactly the cycle the previous
+// read finishes, so gating only on !frame_read_active dropped every other
+// frame and halved the FFT frame rate.
+wire frame_read_last   = frame_read_active &&
+                         (frame_read_count == (frame_width_reg - 1'b1));
 wire frame_start_event = frame_due_event && frame_can_accept &&
-                         !frame_read_active;
+                         (!frame_read_active || frame_read_last);
 wire frame_drop_event  = frame_due_event && !frame_start_event;
 wire frame_end_event   = frame_read_active &&
                          (frame_read_count == (frame_width_reg - 1'b1));
@@ -151,14 +157,16 @@ always @(posedge r_clk) begin
 end
 
 // A frame that has started is never paused halfway.  The downstream FIFO has
-// already reserved enough free entries for all of its samples.
+// already reserved enough free entries for all of its samples.  A start on the
+// final read cycle must win over the end event, otherwise the new frame would
+// be discarded while the old one retires.
 always @(posedge r_clk) begin
     if (r_rst)
         frame_read_active <= 1'b0;
-    else if (frame_end_event)
-        frame_read_active <= 1'b0;
     else if (frame_start_event)
         frame_read_active <= 1'b1;
+    else if (frame_end_event)
+        frame_read_active <= 1'b0;
 end
 
 always @(posedge r_clk) begin

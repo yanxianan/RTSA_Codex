@@ -128,6 +128,11 @@ wire [63:0] trigger_power;
 wire [63:0] trigger_threshold;
 wire [31:0] captured_sample_num;
 
+// 数据通路健康状态，映射到0x4E/0x4F只读寄存器。
+wire [31:0] status_frame_drop_count;
+wire        status_fft_overflow;
+wire        status_rfdc_mismatch;
+
 // -----------------------------------------------------------------------------
 // 实时频谱和触发时域数据的两路AXI4-Stream接口。
 // -----------------------------------------------------------------------------
@@ -171,6 +176,9 @@ reg_ctrl u_reg_ctrl (
     .capture_done           (capture_done),
     .config_busy            (config_busy),
     .active_config_epoch    (active_cfg_config_epoch),
+    .status_frame_drop_count(status_frame_drop_count),
+    .status_fft_overflow    (status_fft_overflow),
+    .status_rfdc_mismatch   (status_rfdc_mismatch),
 
     .reg_clk                (reg_clk),
     .reg_addr               (reg_addr),
@@ -321,7 +329,11 @@ spectrum_engine u_spectrum_engine (
     .m_axis_data_tready        (spectrum_axis_tready),
     .m_axis_data_tdata         (spectrum_axis_tdata),
     .m_axis_data_tvalid        (spectrum_axis_tvalid),
-    .m_axis_data_tlast         (spectrum_axis_tlast)
+    .m_axis_data_tlast         (spectrum_axis_tlast),
+
+    .status_frame_drop_count   (status_frame_drop_count),
+    .status_fft_overflow       (status_fft_overflow),
+    .status_rfdc_mismatch      (status_rfdc_mismatch)
 );
 
 // -----------------------------------------------------------------------------

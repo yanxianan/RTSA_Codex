@@ -43,6 +43,24 @@ localparam integer HEADER_BYTES  = 64;
 localparam integer FRAME_BYTES   = HEADER_BYTES + BIN_COUNT * 2;
 localparam integer BEAT_COUNT    = BIN_COUNT / 4;
 
+// Log-bin staging FIFO.
+//
+// The staging FIFO decouples log_magnitude (one bin per cycle, 13 pipeline
+// stages: valid_s1..s12 plus the m_valid register) from the 4-bins-per-beat
+// serializer.  Its depth must absorb the whole pipeline even after the input
+// throttle closes, otherwise values are discarded mid-frame and the frame can
+// never be split into whole beats -- which parks the FSM in ST_PAYLOAD for good
+// (the failure seen on the board).
+//
+// The throttle is deliberately conservative: with a limit of
+// LOG_FIFO_DEPTH - 2*LOG_PIPE_LATENCY the worst case stays far below the hard
+// limit, so fifo_write never has to drop a bin.
+localparam integer LOG_FIFO_DEPTH   = 64;
+localparam integer LOG_PIPE_LATENCY = 13;
+localparam integer LOG_READY_LIMIT  = LOG_FIFO_DEPTH - 2 * LOG_PIPE_LATENCY;
+localparam integer PTR_WIDTH        = 6; // $clog2(LOG_FIFO_DEPTH)
+localparam integer COUNT_WIDTH      = 7; // 0..LOG_FIFO_DEPTH
+
 localparam [31:0] MAGIC          = 32'h52545341;
 localparam [15:0] VERSION        = 16'd1;
 localparam [15:0] HEADER_WORDS   = 16'd64;
@@ -74,22 +92,37 @@ reg [7:0]  window_latched;
 reg [31:0] cal_latched;
 reg [15:0] epoch_latched;
 
-reg [15:0] fifo_mem [0:15];
-reg [4:0]  fifo_wr_ptr;
-reg [4:0]  fifo_rd_ptr;
-reg [4:0]  fifo_count;
+reg [15:0] fifo_mem [0:LOG_FIFO_DEPTH-1];
+reg [PTR_WIDTH-1:0]   fifo_wr_ptr;
+reg [PTR_WIDTH-1:0]   fifo_rd_ptr;
+reg [COUNT_WIDTH-1:0] fifo_count;
+reg [4:0]             tail_wait;
 
 wire signed [15:0] log_value;
-wire               log_valid;
-wire               log_ready = (fifo_count < 5'd8);
+wire            log_valid;
+wire            log_ready = (fifo_count <= LOG_READY_LIMIT);
 
-wire fifo_write = log_valid && (fifo_count < 5'd16);
-wire [3:0] rd0 = fifo_rd_ptr[3:0];
-wire [3:0] rd1 = rd0 + 4'd1;
-wire [3:0] rd2 = rd0 + 4'd2;
-wire [3:0] rd3 = rd0 + 4'd3;
+wire fifo_write = log_valid && (fifo_count < LOG_FIFO_DEPTH);
+wire [PTR_WIDTH-1:0] rd0 = fifo_rd_ptr;
+wire [PTR_WIDTH-1:0] rd1 = rd0 + 1'b1;
+wire [PTR_WIDTH-1:0] rd2 = rd0 + 2'd2;
+wire [PTR_WIDTH-1:0] rd3 = rd0 + 2'd3;
 
-wire payload_phase = (state == ST_PAYLOAD) && (fifo_count >= 5'd4);
+// Padding guards: only read a staged bin that actually exists.  In normal
+// operation the tail is always a multiple of 4 and these always take the real
+// entry; they exist so a short frame can still terminate instead of hanging.
+wire [15:0] beat_bin0 = (fifo_count > 0) ? fifo_mem[rd0] : 16'sd0;
+wire [15:0] beat_bin1 = (fifo_count > 1) ? fifo_mem[rd1] : 16'sd0;
+wire [15:0] beat_bin2 = (fifo_count > 2) ? fifo_mem[rd2] : 16'sd0;
+wire [15:0] beat_bin3 = (fifo_count > 3) ? fifo_mem[rd3] : 16'sd0;
+
+// A frame whose bin count is not a multiple of four can only be finished by
+// padding.  Wait for the log pipeline to drain first so the padding never
+// races values that are still in flight.
+wire tail_settled = input_done && (tail_wait == 5'h1F);
+
+wire payload_phase = (state == ST_PAYLOAD) &&
+                     ((fifo_count >= 4) || (tail_settled && (fifo_count > 0)));
 wire header_phase  = (state == ST_HEADER);
 wire payload_last  = (beat_count == BEAT_COUNT - 1);
 wire payload_transfer = payload_phase && m_axis_tready;
@@ -122,7 +155,7 @@ endfunction
 
 assign m_axis_tdata = header_phase
     ? header_word(header_index)
-    : {fifo_mem[rd3], fifo_mem[rd2], fifo_mem[rd1], fifo_mem[rd0]};
+    : {beat_bin3, beat_bin2, beat_bin1, beat_bin0};
 
 // ---------------------------------------------------------------------------
 // Log magnitude pipeline
@@ -158,11 +191,19 @@ always @(posedge clk) begin
         window_latched     <= 8'd4;
         cal_latched        <= -32'sd12451840;
         epoch_latched      <= 16'd1;
-        fifo_wr_ptr        <= 5'd0;
-        fifo_rd_ptr        <= 5'd0;
-        fifo_count         <= 5'd0;
+        fifo_wr_ptr        <= {PTR_WIDTH{1'b0}};
+        fifo_rd_ptr        <= {PTR_WIDTH{1'b0}};
+        fifo_count         <= {COUNT_WIDTH{1'b0}};
+        tail_wait          <= 5'd0;
     end else begin
         timestamp_counter <= timestamp_counter + 1'b1;
+
+        // Drain timer for the log pipeline; reset whenever input is still open
+        // or a new frame starts.
+        if ((state != ST_PAYLOAD) || !input_done)
+            tail_wait <= 5'd0;
+        else if (tail_wait != 5'h1F)
+            tail_wait <= tail_wait + 1'b1;
 
         case (state)
             ST_IDLE: begin
@@ -180,9 +221,9 @@ always @(posedge clk) begin
                     input_count       <= 17'd0;
                     input_done        <= 1'b0;
                     beat_count        <= 16'd0;
-                    fifo_wr_ptr       <= 5'd0;
-                    fifo_rd_ptr       <= 5'd0;
-                    fifo_count        <= 5'd0;
+                    fifo_wr_ptr       <= {PTR_WIDTH{1'b0}};
+                    fifo_rd_ptr       <= {PTR_WIDTH{1'b0}};
+                    fifo_count        <= {COUNT_WIDTH{1'b0}};
                     state             <= ST_HEADER;
                 end
             end
@@ -226,16 +267,19 @@ always @(posedge clk) begin
 
         // FIFO write and count update. A write and a read can coincide.
         if (fifo_write) begin
-            fifo_mem[fifo_wr_ptr[3:0]] <= log_value;
+            fifo_mem[fifo_wr_ptr] <= log_value;
             fifo_wr_ptr <= fifo_wr_ptr + 1'b1;
         end
 
-        if (fifo_write && !payload_transfer) begin
+        if (fifo_write && payload_transfer) begin
+            // +1 written, -4 consumed by this beat.
+            fifo_count <= (fifo_count > 3) ? (fifo_count - 3'd3)
+                                           : {COUNT_WIDTH{1'b0}};
+        end else if (fifo_write) begin
             fifo_count <= fifo_count + 1'b1;
-        end else if (!fifo_write && payload_transfer) begin
-            fifo_count <= fifo_count - 5'd4;
-        end else if (fifo_write && payload_transfer) begin
-            fifo_count <= fifo_count - 5'd3;
+        end else if (payload_transfer) begin
+            fifo_count <= (fifo_count > 3) ? (fifo_count - 3'd4)
+                                           : {COUNT_WIDTH{1'b0}};
         end
     end
 end

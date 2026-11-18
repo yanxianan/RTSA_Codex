@@ -2,10 +2,11 @@
 
 // 1024-point FFT wrapper with whole-frame admission control.
 //
-// FIFO requirement:
-//   fifo_generator_1 depth must be at least FFT_POINTS.
-//   prog_full must assert when fewer than FFT_POINTS free entries remain.
-//   Example: depth=2048 and prog_full assert threshold=1024.
+// Admission is decided by the local fifo_occupancy counter below, not by the
+// FIFO's programmable-full flag: the shipped IP instance asserts prog_full at
+// 2047 of 2048 entries, which cannot reserve a 1024-beat frame. The counter is
+// exact because every write and read is one accepted beat on this clock, so
+// the admission rule stays correct even if the IP threshold is regenerated.
 module xfft_1024 #(
     parameter integer FFT_POINTS = 1024
 )(
@@ -46,11 +47,27 @@ wire        s_axis_data_tlast;
 wire        fifo_rd_en;
 wire        fifo_wr_en;
 
-// prog_full is allowed to assert while an admitted frame is being written.
-// Therefore it must not gate individual writes; it is used only before a new
-// frame starts.  full remains a final defensive guard.
-assign frame_can_accept = !rst && !prog_full && !full &&
-                          !wr_rst_busy && !rd_rst_busy;
+// Whole-frame admission uses a local occupancy counter rather than the FIFO's
+// programmable-full flag.  The IP instance ships with prog_full asserting at
+// 2047 of 2048 entries, i.e. one free slot, which cannot guarantee room for a
+// 1024-beat frame.  The counter below is exact because every write and read is
+// a single accepted beat on this clock.
+localparam integer FIFO_DEPTH = 2048;
+reg [11:0] fifo_occupancy;
+
+always @(posedge clk) begin
+    if (rst)
+        fifo_occupancy <= 12'd0;
+    else if (fifo_wr_en && !fifo_rd_en)
+        fifo_occupancy <= fifo_occupancy + 1'b1;
+    else if (!fifo_wr_en && fifo_rd_en)
+        fifo_occupancy <= fifo_occupancy - 1'b1;
+end
+
+// High only when the complete next input frame can be buffered.
+assign frame_can_accept = !rst && !full && !wr_rst_busy && !rd_rst_busy &&
+                          (fifo_occupancy <= (FIFO_DEPTH - FFT_POINTS));
+
 assign fifo_wr_en = overlap_wen && !full && !wr_rst_busy;
 
 always @(posedge clk) begin

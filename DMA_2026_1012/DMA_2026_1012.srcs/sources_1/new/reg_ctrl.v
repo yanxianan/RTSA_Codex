@@ -55,7 +55,12 @@ module reg_ctrl (
     output wire [7:0]   cfg_window_type,
     output wire [31:0]  cfg_cal_offset_q16_16,
     output wire [15:0]  cfg_config_epoch,
-    output wire         config_commit_pulse
+    output wire         config_commit_pulse,
+
+    // 只读数据通路状态（0x4E/0x4F）。
+    input  wire [31:0]  status_frame_drop_count,
+    input  wire         status_fft_overflow,
+    input  wire         status_rfdc_mismatch
 );
 
 wire        latch_wr_en;
@@ -93,6 +98,9 @@ axi_bram_ctrl u_axi_bram_ctrl (
     .capture_done        (capture_done),
     .config_busy         (config_busy),
     .active_config_epoch (active_config_epoch),
+    .status_frame_drop_count (status_frame_drop_count),
+    .status_fft_overflow (status_fft_overflow),
+    .status_rfdc_mismatch(status_rfdc_mismatch),
     .dds_phase_step_h    (dds_phase_step_h),
     .dds_phase_step_l    (dds_phase_step_l),
     .dma_mode            (dma_mode),
