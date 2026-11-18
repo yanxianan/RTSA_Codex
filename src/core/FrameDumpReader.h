@@ -11,8 +11,9 @@
 namespace rtsa {
 
 enum class FrameDumpLayout : std::uint8_t {
-    FrameStream,
-    SlotDump
+    FrameStream,   // 帧首尾相接
+    SlotDump,      // 整环槽位，每槽一帧（RTSA_SLOT_SIZE）
+    RecordStream   // dma_benchmark -d：每条 16 字节记录头 + 帧
 };
 
 struct FrameDumpEntry {
@@ -22,9 +23,12 @@ struct FrameDumpEntry {
     std::size_t fileOffset = 0U;
 };
 
-// Sequential reader for a captured DMA dump. Accepts two shapes:
-//   * frame stream: frames concatenated back to back
-//   * slot dump:    whole ring slots (RTSA_SLOT_SIZE each), one frame per slot
+// Sequential reader for a captured DMA dump. Accepts three shapes:
+//   * frame stream:  frames concatenated back to back
+//   * slot dump:     whole ring slots (RTSA_SLOT_SIZE each), one frame per slot
+//   * record stream: what `dma_benchmark -d` writes (16 B header per slot with
+//                    index/size/status/sequence, then the frame). Accepting it
+//                    keeps the forensic dump directly replayable.
 // Shared by the offline tool and the replay source so both agree on layout
 // detection and on how a frame is decoded.
 class FrameDumpReader final {

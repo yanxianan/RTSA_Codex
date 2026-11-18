@@ -119,6 +119,7 @@ private slots:
     void replaySourceEmitsFramesFromDump();
     void replaySourceReportsUnreadableDump();
     void frameDumpReaderDetectsSlotLayout();
+    void frameDumpReaderAcceptsBenchmarkRecords();
 };
 
 void SimulatedSourceTests::beginsInitializedAndTransitionsThroughLifecycle()
@@ -886,6 +887,42 @@ void SimulatedSourceTests::frameDumpReaderDetectsSlotLayout()
     QVERIFY(reader.next(entry));
     QVERIFY(entry.frame);
     QCOMPARE(entry.fileOffset, static_cast<std::size_t>(RTSA_SLOT_SIZE));
+    QVERIFY(!reader.next(entry));
+}
+
+void SimulatedSourceTests::frameDumpReaderAcceptsBenchmarkRecords()
+{
+    // dma_benchmark -d 的格式：每条 [index][size][status][sequence] + 帧。
+    // 回放必须能直接吃这个格式，否则板上抓的 dump 还得先转换一遍。
+    std::vector<std::uint8_t> dump;
+    const std::uint32_t binCount = 1024U;
+    const std::uint32_t frameBytes = static_cast<std::uint32_t>(
+        kSpectrumFrameHeaderBytes + binCount * 2U);
+    for (std::uint64_t sequence = 1U; sequence <= 3U; ++sequence) {
+        const std::uint32_t record[4] = {
+            static_cast<std::uint32_t>(sequence - 1U),  // slot index
+            frameBytes,
+            0U,
+            static_cast<std::uint32_t>(sequence)
+        };
+        const auto* raw = reinterpret_cast<const std::uint8_t*>(record);
+        dump.insert(dump.end(), raw, raw + sizeof(record));
+        const auto frame = buildTestFrame(sequence, binCount);
+        dump.insert(dump.end(), frame.begin(), frame.end());
+    }
+
+    FrameDumpReader reader;
+    QVERIFY(reader.openBuffer(std::move(dump)));
+    QVERIFY(reader.layout() == FrameDumpLayout::RecordStream);
+
+    FrameDumpEntry entry;
+    for (std::uint64_t sequence = 1U; sequence <= 3U; ++sequence) {
+        QVERIFY(reader.next(entry));
+        QVERIFY(entry.frame);
+        QCOMPARE(entry.header.sequence, sequence);
+        QCOMPARE(entry.fileOffset,
+                 static_cast<std::size_t>((sequence - 1U) * (16U + frameBytes) + 16U));
+    }
     QVERIFY(!reader.next(entry));
 }
 

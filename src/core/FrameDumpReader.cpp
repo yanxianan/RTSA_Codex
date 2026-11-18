@@ -12,6 +12,8 @@ namespace {
 
 constexpr std::size_t kSlotBytes = static_cast<std::size_t>(RTSA_SLOT_SIZE);
 constexpr std::size_t kProbeBytes = 64U * 1024U;
+// dma_benchmark -d 的每槽记录头：index / size / status / sequence
+constexpr std::size_t kRecordHeaderBytes = 16U;
 
 std::uint32_t readLe32(const std::uint8_t* data) noexcept
 {
@@ -69,8 +71,14 @@ bool FrameDumpReader::openBuffer(std::vector<std::uint8_t> buffer,
         }
         start_ = forcedOffset;
     } else if (!hasMagicAt(data_, 0U)) {
-        if (!resynchronise()) {
-            return false;
+        // dma_benchmark -d 的记录格式：偏移 0 是槽号、偏移 16 才是帧头。
+        // 必须先认出来，否则 resynchronise() 会把 start_ 推到 16，之后就
+        // 只能当成普通帧流，丢失"每条记录对应哪个槽"的信息。
+        if (data_.size() < kRecordHeaderBytes + kSpectrumFrameHeaderBytes
+            || !hasMagicAt(data_, kRecordHeaderBytes)) {
+            if (!resynchronise()) {
+                return false;
+            }
         }
     }
 
@@ -118,7 +126,21 @@ void FrameDumpReader::detectLayout() noexcept
     layout_ = FrameDumpLayout::FrameStream;
     slotCount_ = 0U;
 
-    if (start_ >= data_.size() || data_.size() - start_ < kSlotBytes) {
+    if (start_ >= data_.size()) {
+        return;
+    }
+
+    const std::size_t remaining = data_.size() - start_;
+    // 记录格式（dma_benchmark -d）：偏移 0 是槽号，偏移 16 才是帧头。
+    // 必须放在"小于一个槽就返回"之前，否则短 dump 永远识别不到。
+    if (remaining >= kRecordHeaderBytes + kSpectrumFrameHeaderBytes
+        && !hasMagicAt(data_, start_)
+        && hasMagicAt(data_, start_ + kRecordHeaderBytes)) {
+        layout_ = FrameDumpLayout::RecordStream;
+        return;
+    }
+
+    if (remaining < kSlotBytes) {
         return;
     }
     if ((data_.size() - start_) % kSlotBytes != 0U) {
@@ -135,7 +157,9 @@ void FrameDumpReader::detectLayout() noexcept
     if (confirmed) {
         layout_ = FrameDumpLayout::SlotDump;
         slotCount_ = slots;
+        return;
     }
+
 }
 
 bool FrameDumpReader::next(FrameDumpEntry& entry)
@@ -145,12 +169,32 @@ bool FrameDumpReader::next(FrameDumpEntry& entry)
         return false;
     }
 
-    entry.fileOffset = offset_;
-    const std::size_t available = std::min(kSlotBytes, data_.size() - offset_);
-    if (!parseSpectrumFrameHeader(data_.data() + offset_, available,
+    const bool record = layout_ == FrameDumpLayout::RecordStream;
+    std::size_t advanceBytes = 0U;
+    const std::size_t frameOffset = offset_ + (record ? kRecordHeaderBytes : 0U);
+    if (frameOffset + kSpectrumFrameHeaderBytes > data_.size()) {
+        return false;
+    }
+    entry.fileOffset = frameOffset;
+
+    if (record) {
+        // 记录头里的 size 决定下一步走到哪里，即使这一帧解不出来也不会卡住。
+        const std::uint32_t payloadSize = readLe32(data_.data() + offset_ + 4U);
+        advanceBytes = kRecordHeaderBytes
+            + (payloadSize != 0U ? payloadSize : kSpectrumFrameHeaderBytes);
+    } else {
+        advanceBytes = 0U;   // 由帧头或槽位大小决定
+    }
+
+    const std::size_t available = std::min(kSlotBytes, data_.size() - frameOffset);
+    if (!parseSpectrumFrameHeader(data_.data() + frameOffset, available,
                                   entry.header, entry.error)) {
         if (layout_ == FrameDumpLayout::SlotDump) {
             offset_ += kSlotBytes;
+            return true;
+        }
+        if (record) {
+            offset_ += advanceBytes;
             return true;
         }
         offset_ = data_.size();
@@ -161,12 +205,16 @@ bool FrameDumpReader::next(FrameDumpEntry& entry)
     const std::size_t payloadBytes =
         static_cast<std::size_t>(entry.header.frameBytes) - entry.header.headerBytes;
     if (!decodeFrame(entry.header,
-                     data_.data() + offset_ + entry.header.headerBytes,
+                     data_.data() + frameOffset + entry.header.headerBytes,
                      payloadBytes,
                      *frame,
                      entry.error)) {
         if (layout_ == FrameDumpLayout::SlotDump) {
             offset_ += kSlotBytes;
+            return true;
+        }
+        if (record) {
+            offset_ += advanceBytes;
             return true;
         }
         offset_ = data_.size();
@@ -175,9 +223,13 @@ bool FrameDumpReader::next(FrameDumpEntry& entry)
 
     entry.frame = std::move(frame);
     entry.error = SpectrumFrameParseError::None;
-    offset_ += (layout_ == FrameDumpLayout::SlotDump)
-        ? kSlotBytes
-        : static_cast<std::size_t>(entry.header.frameBytes);
+    if (layout_ == FrameDumpLayout::SlotDump) {
+        offset_ += kSlotBytes;
+    } else if (record) {
+        offset_ += advanceBytes;
+    } else {
+        offset_ += static_cast<std::size_t>(entry.header.frameBytes);
+    }
     return true;
 }
 

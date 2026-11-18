@@ -193,8 +193,9 @@ data_format      0（int16 对数幅度，0.01 dB/LSB）
 若日志里没有这一行，先不要改驱动或应用，**直接把第一个槽抓下来看字节**：
 
 ```bash
-dd if=/dev/rtsa_dma of=slot0.bin bs=135168 count=1
-./rtsa_frame_tool analyze slot0.bin
+# 注意：/dev/rtsa_dma 没有 read()，dd 读不出数据
+./dma_benchmark -t 2 -n 200 -d /tmp/frames.bin
+./rtsa_frame_tool analyze /tmp/frames.bin
 ```
 
 判读方式见 [帧诊断工具](帧诊断工具.md)。三种结果分别指向不同方向：

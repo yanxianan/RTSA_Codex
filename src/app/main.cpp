@@ -61,6 +61,11 @@ int main(int argc, char* argv[])
     QCommandLineOption smokeTestOption(QStringLiteral("smoke-test-ms"),
                                        QStringLiteral("Start acquisition and exit after the specified milliseconds."),
                                        QStringLiteral("milliseconds"));
+    // 无人值守场景用：正常启动（保留配置读写）、窗口显示后立刻开始采集。
+    // --smoke-test-ms 也会自动开始，但它会禁用配置读写，测配置下发时不能用。
+    QCommandLineOption autoStartOption(
+        QStringLiteral("auto-start"),
+        QStringLiteral("Start acquisition immediately after the window is shown."));
     QCommandLineOption sourceOption(QStringLiteral("source"),
                                     QStringLiteral("Select spectrum source: simulated or dma."),
                                     QStringLiteral("type"),
@@ -109,6 +114,7 @@ int main(int argc, char* argv[])
                                        QStringLiteral("Disable file logging for tests or diagnostics."));
     parser.addOption(fullScreenOption);
     parser.addOption(smokeTestOption);
+    parser.addOption(autoStartOption);
     parser.addOption(sourceOption);
     parser.addOption(renderModeOption);
     parser.addOption(displayFpsOption);
@@ -297,6 +303,11 @@ int main(int argc, char* argv[])
         window.showFullScreen();
     } else {
         window.show();
+    }
+
+    if (parser.isSet(autoStartOption) && !parser.isSet(smokeTestOption)
+        && !benchmarkEnabled) {
+        QTimer::singleShot(0, &window, &rtsa::MainWindow::startAcquisition);
     }
 
     if (parser.isSet(smokeTestOption)) {
