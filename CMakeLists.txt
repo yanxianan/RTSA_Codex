@@ -14,6 +14,7 @@ set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC ON)
 
 option(RTSA_BUILD_TESTS "Build RTSA automated tests" ON)
+option(RTSA_BUILD_TOOLS "Build the offline diagnostic tools" ON)
 option(RTSA_ENABLE_WARNINGS_AS_ERRORS "Treat compiler warnings as errors" OFF)
 option(RTSA_TARGET_PETALINUX "Enable strict PetaLinux/AArch64 target checks" OFF)
 option(RTSA_DEPLOY_WINDOWS_RUNTIME
@@ -27,6 +28,10 @@ if(RTSA_TARGET_PETALINUX)
 endif()
 
 add_subdirectory(src)
+
+if(RTSA_BUILD_TOOLS)
+    add_subdirectory(tools)
+endif()
 
 if(RTSA_BUILD_TESTS)
     find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
