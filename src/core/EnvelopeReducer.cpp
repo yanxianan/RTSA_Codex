@@ -42,8 +42,6 @@ void EnvelopeReducer::reduce(const float* bins,
         output[column] = EnvelopeColumn {
             valid ? minimum : 0.0F,
             valid ? maximum : 0.0F,
-            0,
-            0,
             begin,
             end - 1U,
             valid
@@ -54,7 +52,8 @@ void EnvelopeReducer::reduce(const float* bins,
 void EnvelopeReducer::reduce(const std::int16_t* bins,
                              const std::size_t binCount,
                              const std::size_t pixelWidth,
-                             std::vector<EnvelopeColumn>& output)
+                             std::vector<EnvelopeColumn>& output,
+                             const float offsetDb)
 {
     output.clear();
     if (bins == nullptr || binCount == 0 || pixelWidth == 0) {
@@ -82,10 +81,8 @@ void EnvelopeReducer::reduce(const std::int16_t* bins,
         }
 
         output[column] = EnvelopeColumn {
-            valid ? static_cast<float>(minimum) * 0.01F : 0.0F,
-            valid ? static_cast<float>(maximum) * 0.01F : 0.0F,
-            static_cast<std::int16_t>(valid ? minimum : 0),
-            static_cast<std::int16_t>(valid ? maximum : 0),
+            valid ? static_cast<float>(minimum) * 0.01F + offsetDb : 0.0F,
+            valid ? static_cast<float>(maximum) * 0.01F + offsetDb : 0.0F,
             begin,
             end - 1U,
             valid

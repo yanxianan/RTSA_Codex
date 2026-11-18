@@ -33,10 +33,6 @@ struct DmaSourceConfig {
     std::uint8_t windowType = 4U;              // Blackman-Harris
     std::int32_t calibrationOffsetQ16_16 = -12451840; // -190.0 dB
     std::uint16_t configEpoch = 1U;
-    // Kept for source compatibility with the old simulation/DMA configuration.
-    // The DMA payload now carries dBFS values and FFT-shift metadata in its header.
-    bool enableFftShift = false;
-    float fullScaleMagnitude = 2147483648.0f;
 };
 
 class DmaSpectrumSource final : public ISpectrumSource {
@@ -81,6 +77,9 @@ private:
     std::atomic<std::uint64_t> producedFrames_ { 0 };
     std::atomic<std::uint64_t> producedBytes_ { 0 };
     std::atomic<std::uint64_t> droppedFrames_ { 0 };
+    std::atomic<std::uint64_t> plFrameDrops_ { 0 };
+    std::atomic<bool> plFftOverflow_ { false };
+    std::atomic<bool> plRfdcMismatch_ { false };
     std::atomic<std::uint64_t> configGeneration_ { 0 };
     std::atomic<int> wakeFd_ { -1 };
     mutable std::mutex wakeMutex_;

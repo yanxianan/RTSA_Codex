@@ -103,6 +103,9 @@ bool DmaSpectrumSource::start([[maybe_unused]] AcquisitionMode mode)
     producedFrames_.store(0, std::memory_order_relaxed);
     producedBytes_.store(0, std::memory_order_relaxed);
     droppedFrames_.store(0, std::memory_order_relaxed);
+    plFrameDrops_.store(0, std::memory_order_relaxed);
+    plFftOverflow_.store(false, std::memory_order_relaxed);
+    plRfdcMismatch_.store(false, std::memory_order_relaxed);
 
     statisticsStart_ = std::chrono::steady_clock::now();
     statisticsStopNs_.store(0, std::memory_order_relaxed);
@@ -207,16 +210,19 @@ SourceStatistics DmaSpectrumSource::statistics() const
         lastStatisticsBytes_ = bytes;
         lastStatisticsSample_ = now;
     }
-    return SourceStatistics {
-        frames,
-        bytes,
-        droppedFrames_.load(std::memory_order_relaxed),
-        static_cast<double>(frames) / elapsed,
-        static_cast<double>(bytes) / elapsed,
-        intervalFrameRate,
-        intervalBytesPerSecond,
-        uptime
-    };
+    SourceStatistics stats;
+    stats.producedFrames = frames;
+    stats.producedBytes = bytes;
+    stats.droppedFrames = droppedFrames_.load(std::memory_order_relaxed);
+    stats.plFrameDrops = plFrameDrops_.load(std::memory_order_relaxed);
+    stats.plFftOverflow = plFftOverflow_.load(std::memory_order_relaxed);
+    stats.plRfdcMismatch = plRfdcMismatch_.load(std::memory_order_relaxed);
+    stats.actualFrameRate = static_cast<double>(frames) / elapsed;
+    stats.bytesPerSecond = static_cast<double>(bytes) / elapsed;
+    stats.intervalFrameRate = intervalFrameRate;
+    stats.intervalBytesPerSecond = intervalBytesPerSecond;
+    stats.uptimeSeconds = uptime;
+    return stats;
 }
 
 void DmaSpectrumSource::setState(SourceState state)
@@ -298,19 +304,17 @@ void DmaSpectrumSource::run()
     bool epochFilterActive = false;
     std::uint16_t expectedEpoch = config.configEpoch;
     bool staleEpochLogged = false;
+    std::chrono::steady_clock::time_point configEpochWaitStart;
+    bool configEpochWaitActive = false;
 
     PlRegisterMap plRegisters;
     if (plRegisters.open()) {
         const PlConfig plConfig = makePlConfig(config);
         if (plRegisters.writeConfig(plConfig)) {
-            const bool applied =
-                plRegisters.waitForActiveEpoch(plConfig.configEpoch, 200);
-            epochFilterActive = applied;
+            epochFilterActive = true;
             expectedEpoch = plConfig.configEpoch;
-            if (!applied) {
-                qWarning("[DMA] PL 配置在 200 ms 内未生效: expected_epoch=%u",
-                         plConfig.configEpoch);
-            }
+            configEpochWaitStart = std::chrono::steady_clock::now();
+            configEpochWaitActive = true;
             qInfo("[DMA] PL 配置已写入 %s: center=%.3f MHz, span=%.3f MHz, "
                   "trace=%u/%u, window=%u, cal=%.1f dB, epoch=%u, "
                   "source=%u, CIC=%u/%u, HB=%u, max_hold=%u, DDS=%.6f MHz",
@@ -327,6 +331,17 @@ void DmaSpectrumSource::run()
                   plConfig.hbLevel,
                   plConfig.maxHoldFrames,
                   plConfig.ddsFrequencyHz / 1.0e6);
+
+            if (!matchesCalibrationProfile(plConfig)) {
+                qWarning("[DMA] 抽取配置 (CIC=%u, HB=%u, trunc=%u) 与标定档案 "
+                         "(CIC=%u, HB=%u, trunc=%u) 不同，数字增益偏差约 %+.1f dB；"
+                         "绝对 dBFS 只在标定档案下成立，跨配置只能比较相对形状",
+                         plConfig.cicRate, plConfig.hbLevel, plConfig.cicTrunc,
+                         kPlCalibrationProfile.cicRate,
+                         kPlCalibrationProfile.hbLevel,
+                         kPlCalibrationProfile.cicTrunc,
+                         digitalGainDeltaDb(plConfig));
+            }
         } else {
             qWarning("[DMA] 写入 PL 配置失败");
         }
@@ -380,8 +395,6 @@ void DmaSpectrumSource::run()
     bool firstFrameLogged = false;
     std::vector<std::uint8_t> publishBuffer;
     bool runtimeUioWarningLogged = false;
-    std::chrono::steady_clock::time_point configEpochWaitStart;
-    bool configEpochWaitActive = false;
 
     while (!stopRequested_.load(std::memory_order_acquire)) {
         const std::uint64_t requestedGeneration =
@@ -394,7 +407,6 @@ void DmaSpectrumSource::run()
             }
 
             bool configWritten = false;
-            bool configApplied = false;
             if (plRegisters.isOpen()) {
                 const PlConfig plConfig = makePlConfig(candidate);
                 // Stage + commit only. The PL takes the atomic snapshot and
@@ -404,40 +416,30 @@ void DmaSpectrumSource::run()
                 configWritten = plRegisters.writeConfig(plConfig);
 
                 if (configWritten) {
-                    configApplied =
-                        plRegisters.waitForActiveEpoch(plConfig.configEpoch, 200);
                     expectedEpoch = plConfig.configEpoch;
-                    epochFilterActive = configApplied;
+                    epochFilterActive = true;
                     staleEpochLogged = false;
                     configEpochWaitStart = std::chrono::steady_clock::now();
-                    configEpochWaitActive = !configApplied;
-                    if (!configApplied) {
-                        qWarning("[DMA] 运行中配置在 200 ms 内未生效: "
-                                 "expected_epoch=%u", plConfig.configEpoch);
-                    }
+                    configEpochWaitActive = true;
                 }
             } else if (!runtimeUioWarningLogged) {
                 runtimeUioWarningLogged = true;
-                qWarning("[DMA] 运行中修改参数，但 rtsa_regs UIO 不可用；配置无法即时下发");
+                qWarning("[DMA] 运行中修改参数，但 PL 寄存器窗口不可用（UIO 与 /dev/mem 都失败）；配置无法即时下发");
             }
 
             if (configWritten) {
                 config = candidate;
                 appliedGeneration = requestedGeneration;
-                if (configApplied) {
-                    qInfo("[DMA] 运行中配置已提交并生效: epoch=%u, "
-                          "frame-boundary, source=%u, CIC=%u/%u, HB=%u, "
-                          "max_hold=%u, DDS=%.6f MHz",
-                          candidate.configEpoch,
-                          candidate.dmaMode,
-                          candidate.cicRate,
-                          candidate.cicTrunc,
-                          candidate.hbLevel,
-                          candidate.maxHoldFrames,
-                          candidate.ddsFrequencyHz / 1.0e6);
-                } else {
-                    qWarning("[DMA] 运行中配置已写入，但 PL 未确认生效");
-                }
+                qInfo("[DMA] 运行中配置已提交，等待 epoch=%u 新帧: "
+                      "frame-boundary, source=%u, CIC=%u/%u, HB=%u, "
+                      "max_hold=%u, DDS=%.6f MHz",
+                      candidate.configEpoch,
+                      candidate.dmaMode,
+                      candidate.cicRate,
+                      candidate.cicTrunc,
+                      candidate.hbLevel,
+                      candidate.maxHoldFrames,
+                      candidate.ddsFrequencyHz / 1.0e6);
             } else {
                 // Avoid a retry storm. A later user edit gets a new generation
                 // and will try again.
@@ -574,52 +576,21 @@ void DmaSpectrumSource::run()
                 if (frame) {
                     const std::size_t payloadBytes =
                         publishBuffer.size() - header.headerBytes;
-                    if (!copyInt16LogBins(
-                            publishBuffer.data() + header.headerBytes,
-                            payloadBytes,
-                            header.binCount,
-                            header.fftShift(),
-                            frame->logBins,
-                            parseError)) {
+                    if (!decodeFrame(header,
+                                     publishBuffer.data() + header.headerBytes,
+                                     payloadBytes,
+                                     *frame,
+                                     parseError)) {
                         droppedFrames_.fetch_add(1, std::memory_order_relaxed);
                         qWarning("[DMA] payload 解析失败: error=%d",
                                  static_cast<int>(parseError));
                     } else {
-                        const double spanHz = static_cast<double>(header.spanHz);
-                        const double rbwHz = spanHz > 0.0
-                            ? spanHz / static_cast<double>(header.binCount)
-                            : 0.0;
-                        frame->metadata.sequence = header.sequence;
-                        frame->metadata.timestampNs = header.timestampTicks != 0U
-                            ? static_cast<std::uint64_t>(
-                                  static_cast<double>(header.timestampTicks) * 3.2)
-                            : publishInfo.timestamp_ns;
+                        // The PL tick counter is authoritative; fall back to the
+                        // driver completion stamp when the PL leaves it at zero.
+                        if (frame->metadata.plTimestampTicks == 0U) {
+                            frame->metadata.timestampNs = publishInfo.timestamp_ns;
+                        }
                         frame->metadata.completionTimestampNs = publishInfo.timestamp_ns;
-                        frame->metadata.plTimestampTicks = header.timestampTicks;
-                        frame->metadata.centerFrequencyHz =
-                            static_cast<double>(header.centerFrequencyHz);
-                        frame->metadata.spanHz = spanHz;
-                        frame->metadata.rbwHz = rbwHz;
-                        frame->metadata.enbwHz =
-                            rbwHz * windowEnbwFactor(header.windowType);
-                        frame->metadata.calibrationOffsetDb =
-                            static_cast<double>(header.calibrationOffsetDbQ16_16)
-                            / 65536.0;
-                        frame->metadata.binCount = header.binCount;
-                        frame->metadata.accumulationFrames =
-                            std::max<std::uint16_t>(1U, header.accumulationFrames);
-                        frame->metadata.traceMode = header.traceMode;
-                        frame->metadata.windowType = header.windowType;
-                        frame->metadata.dataFormat = header.dataFormat;
-                        frame->metadata.configEpoch = header.configEpoch;
-                        frame->metadata.configurationEpoch = header.configEpoch;
-                        frame->metadata.fftShift = true;
-                        frame->metadata.calibrated = header.calibrated();
-                        frame->metadata.unit =
-                            header.unit == 1U ? AmplitudeUnit::Dbm
-                            : header.unit == 2U ? AmplitudeUnit::Dbc
-                            : AmplitudeUnit::Dbfs;
-                        frame->metadata.flags = header.flags;
 
                         if (!firstFrameLogged) {
                             firstFrameLogged = true;
@@ -635,7 +606,7 @@ void DmaSpectrumSource::run()
                                   static_cast<unsigned long long>(header.sequence),
                                   header.frameBytes,
                                   header.binCount,
-                                  spanHz / 1.0e6,
+                                  frame->metadata.spanHz / 1.0e6,
                                   header.traceMode,
                                   header.accumulationFrames,
                                   peakBin,
@@ -656,6 +627,30 @@ void DmaSpectrumSource::run()
             const double fps = static_cast<double>(intervalFrames) / diffSec;
             qInfo("[DMA 运行状态] 实时硬件接收率: %.1f fps, 累计丢帧: %llu",
                   fps, static_cast<unsigned long long>(droppedFrames_.load(std::memory_order_relaxed)));
+
+            // PL-side health: distinguishes "the formatter refused a frame"
+            // from "userspace did not drain fast enough".
+            if (plRegisters.isOpen()) {
+                const auto diagnostics = plRegisters.readDiagnostics();
+                if (diagnostics.valid) {
+                    const std::uint64_t previousDrops = plFrameDrops_.exchange(
+                        diagnostics.frameDropCount, std::memory_order_relaxed);
+                    const bool previousOverflow = plFftOverflow_.exchange(
+                        diagnostics.fftFifoOverflow, std::memory_order_relaxed);
+                    const bool previousMismatch = plRfdcMismatch_.exchange(
+                        diagnostics.rfdcValidMismatch, std::memory_order_relaxed);
+                    if (diagnostics.frameDropCount != previousDrops
+                        || diagnostics.fftFifoOverflow != previousOverflow
+                        || diagnostics.rfdcValidMismatch != previousMismatch) {
+                        qWarning("[DMA 运行状态] PL 组帧丢帧: %u, FFT FIFO 溢出: %s, "
+                                 "RFADC I/Q 错位: %s",
+                                 diagnostics.frameDropCount,
+                                 diagnostics.fftFifoOverflow ? "是" : "否",
+                                 diagnostics.rfdcValidMismatch ? "是" : "否");
+                    }
+                }
+            }
+
             intervalFrames = 0;
             lastReportTime = now;
         }

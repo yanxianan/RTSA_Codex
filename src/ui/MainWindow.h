@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/FramePool.h"
 #include "core/SpectrumPipeline.h"
 #include "sources/ISimulationConfigurable.h"
 #include "sources/ISpectrumSource.h"
@@ -151,6 +152,10 @@ private:
     void updateButtonStates(SourceState state);
     void updateSourceUiState();
     void updateHardwareUiState();
+    // True for sources whose frequency/bin setup is dictated by the data
+    // (DMA hardware or a replayed dump) rather than by the UI controls.
+    bool usesFixedFrameGeometry() const;
+    bool isReplaySource() const;
     void ensureSimulationTabCreated();
     void refreshMarkerLabels();
     void configureSourceFromUi();
@@ -300,6 +305,9 @@ private:
     };
     RenderBenchmarkMode renderBenchmarkMode_ = RenderBenchmarkMode::Off;
     SpectrumFramePtr benchmarkBaseFrame_;
+    // Benchmark frames must stay immutable while the offscreen worker renders
+    // them, so they are recycled by reference count instead of a fixed ring.
+    FramePool benchmarkPool_ { 8 };
     std::uint64_t benchmarkSequence_ = 0;
     double benchmarkPhase_ = 0.0;
     bool benchmarkStaticFrameSent_ = false;
@@ -307,6 +315,8 @@ private:
     double fullRangeSpanHz_ = 200.0e6;
     double spanBeforeDmaHz_ = 200.0e6;
     bool lastUiWasDma_ = false;
+    QString replayPath_;
+    bool replayGeometrySynced_ = false;
     double centerBeforeAdcHz_ = 1.0e9;
     int lastDmaMode_ = 1;
 

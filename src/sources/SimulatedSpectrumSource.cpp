@@ -240,16 +240,16 @@ SourceStatistics SimulatedSpectrumSource::statistics() const
         lastStatisticsBytes_ = bytes;
         lastStatisticsSample_ = now;
     }
-    return SourceStatistics {
-        frames,
-        bytes,
-        droppedFrames_.load(std::memory_order_relaxed),
-        static_cast<double>(frames) / elapsed,
-        static_cast<double>(bytes) / elapsed,
-        intervalFrameRate,
-        intervalBytesPerSecond,
-        uptime
-    };
+    SourceStatistics stats;
+    stats.producedFrames = frames;
+    stats.producedBytes = bytes;
+    stats.droppedFrames = droppedFrames_.load(std::memory_order_relaxed);
+    stats.actualFrameRate = static_cast<double>(frames) / elapsed;
+    stats.bytesPerSecond = static_cast<double>(bytes) / elapsed;
+    stats.intervalFrameRate = intervalFrameRate;
+    stats.intervalBytesPerSecond = intervalBytesPerSecond;
+    stats.uptimeSeconds = uptime;
+    return stats;
 }
 
 void SimulatedSpectrumSource::run()

@@ -204,7 +204,9 @@ void PlotTests::markerTracksFrequencyAcrossFrames()
     auto zoomed = std::make_shared<SpectrumFrame>();
     zoomed->metadata.sequence = 2;
     zoomed->metadata.binCount = 100;
-    zoomed->metadata.centerFrequencyHz = 950.0e6;
+    // Keep the old marker center (951 MHz) exactly on the new bin-50 center:
+    // 950.5 MHz - 50 MHz + (50 + 0.5) * 1 MHz = 951 MHz.
+    zoomed->metadata.centerFrequencyHz = 950.5e6;
     zoomed->metadata.spanHz = 100.0e6;
     zoomed->bins.assign(100, -90.0F);
     zoomed->bins[50] = -12.5F;

@@ -33,6 +33,11 @@ struct SpectrumMetadata {
     double rbwHz = 0.0;
     double enbwHz = 0.0;
     double calibrationOffsetDb = 0.0;
+    // PS-side correction that keeps "one bin = power in one RBW" true when the
+    // FFT length or the window changes. Zero for the reference configuration
+    // (1024 bins, 4-term Blackman-Harris), which is what the PL's -190 dB trim
+    // was estimated against. See docs/design/幅度语义与标定规范.md.
+    double normalizationDb = 0.0;
     std::uint32_t binCount = 0;
     std::uint16_t accumulationFrames = 1;
     std::uint16_t configEpoch = 0;
@@ -66,14 +71,20 @@ struct SpectrumFrame {
         return !logBins.empty();
     }
 
+    // Everything that has to be added to an int16 log payload to obtain dBFS:
+    // the PL calibration trim plus the PS-side RBW normalisation.
+    float totalOffsetDb() const noexcept
+    {
+        return static_cast<float>(metadata.calibrationOffsetDb + metadata.normalizationDb);
+    }
+
     float binDb(const std::size_t index) const noexcept
     {
         if (index >= binCount()) {
             return -200.0F;
         }
         return usesLogBins()
-            ? static_cast<float>(logBins[index]) * 0.01F
-                + static_cast<float>(metadata.calibrationOffsetDb)
+            ? static_cast<float>(logBins[index]) * 0.01F + totalOffsetDb()
             : bins[index];
     }
 

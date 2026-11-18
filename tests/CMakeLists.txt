@@ -16,6 +16,7 @@ add_executable(rtsa_source_tests
     ../src/sources/SimulatedSpectrumSource.cpp
     ../src/sources/SimulatedSpectrumSource.h
     ../src/sources/DmaSpectrumSource.cpp
+    ../src/sources/ReplaySpectrumSource.cpp
     ../src/sources/DmaSpectrumSource.h
     ../src/sources/SpectrumSourceFactory.cpp
     ../src/sources/SpectrumSourceFactory.h
@@ -193,6 +194,7 @@ add_executable(rtsa_gui_tests
     ../src/sources/SimulatedSpectrumSource.cpp
     ../src/sources/SimulatedSpectrumSource.h
     ../src/sources/DmaSpectrumSource.cpp
+    ../src/sources/ReplaySpectrumSource.cpp
     ../src/sources/DmaSpectrumSource.h
     ../src/sources/SimulationScenarioLoader.cpp
     ../src/sources/SimulationScenarioLoader.h
@@ -372,4 +374,11 @@ if(WIN32)
         rtsa_app_invalid_render_benchmark
         APPEND PROPERTY ENVIRONMENT "PATH=${RTSA_TEST_RUNTIME_PATH}"
     )
+endif()
+
+# Offline frame tool: the selftest exercises the same V1 codec the DMA source
+# uses, including slot-dump detection and the bin-centre frequency contract.
+if(TARGET rtsa_frame_tool)
+    add_test(NAME rtsa_frame_tool_selftest COMMAND rtsa_frame_tool selftest)
+    set_tests_properties(rtsa_frame_tool_selftest PROPERTIES TIMEOUT 30)
 endif()

@@ -11,7 +11,8 @@ namespace rtsa {
 
 enum class SpectrumSourceKind : std::uint8_t {
     Simulated,
-    Dma
+    Dma,
+    Replay
 };
 
 struct SourceCreationResult {
@@ -23,6 +24,9 @@ bool parseSpectrumSourceKind(const QString& token,
                              SpectrumSourceKind& kind,
                              QString& errorMessage);
 QString spectrumSourceKindToken(SpectrumSourceKind kind);
-SourceCreationResult createSpectrumSource(SpectrumSourceKind kind);
+// replayPath is only used for SpectrumSourceKind::Replay; creation fails when
+// the file cannot be opened or contains no decodable V1 frame.
+SourceCreationResult createSpectrumSource(SpectrumSourceKind kind,
+                                          const QString& replayPath = QString());
 
 } // namespace rtsa

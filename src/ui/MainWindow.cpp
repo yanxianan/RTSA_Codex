@@ -9,6 +9,7 @@
 #include "services/ConfigurationStore.h"
 #include "services/SpectrumExporter.h"
 #include "sources/DmaSpectrumSource.h"
+#include "sources/ReplaySpectrumSource.h"
 #include "sources/SimulatedSpectrumSource.h"
 #include "sources/SpectrumSourceFactory.h"
 #include "sources/SimulationScenarioWriter.h"
@@ -179,9 +180,13 @@ MainWindow::MainWindow(std::unique_ptr<ISpectrumSource> source,
     }
     if (sourceKindCombo_) {
         const QSignalBlocker blocker(sourceKindCombo_);
-        const auto currentKind = (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr)
-            ? SpectrumSourceKind::Dma
-            : SpectrumSourceKind::Simulated;
+        SpectrumSourceKind currentKind = SpectrumSourceKind::Simulated;
+        if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+            currentKind = SpectrumSourceKind::Dma;
+        } else if (auto* replay = dynamic_cast<ReplaySpectrumSource*>(source_.get())) {
+            currentKind = SpectrumSourceKind::Replay;
+            replayPath_ = replay->sourcePath();
+        }
         const int kindIdx = sourceKindCombo_->findData(static_cast<int>(currentKind));
         if (kindIdx >= 0) {
             sourceKindCombo_->setCurrentIndex(kindIdx);
@@ -578,6 +583,29 @@ void MainWindow::refreshDisplay()
     lastDisplayedPublicationSequence_ = frame->metadata.publicationSequence;
     ++displayedFramesInWindow_;
     ++displayedFramesTotal_;
+
+    // A replayed dump dictates its own centre/span/bin count. Mirror the first
+    // frame into the (locked) controls once so the panel does not show stale
+    // values from the previous source.
+    if (isReplaySource() && !replayGeometrySynced_) {
+        replayGeometrySynced_ = true;
+        {
+            const QSignalBlocker centerBlocker(centerFrequencySpin_);
+            const QSignalBlocker spanBlocker(spanSpin_);
+            centerFrequencySpin_->setFrequencyHz(frame->metadata.centerFrequencyHz);
+            spanSpin_->setFrequencyHz(frame->metadata.spanHz);
+        }
+        if (fftSizeCombo_) {
+            const int sizeIndex =
+                fftSizeCombo_->findData(static_cast<int>(frame->metadata.binCount));
+            if (sizeIndex >= 0) {
+                const QSignalBlocker fftBlocker(fftSizeCombo_);
+                fftSizeCombo_->setCurrentIndex(sizeIndex);
+            }
+        }
+        synchronizeStartStopFromCenterSpan();
+    }
+
     plot_->setFrame(frame);
     if (waterfallPlot_ && waterfallPlot_->isVisible()) {
         waterfallPlot_->addFrame(frame);
@@ -673,7 +701,18 @@ SpectrumFramePtr MainWindow::createBenchmarkFrame(const bool advancePhase)
         benchmarkBaseFrame_ = std::move(base);
     }
 
-    auto frame = std::make_shared<SpectrumFrame>(*benchmarkBaseFrame_);
+    // Each tick gets its own frame object. The pool only recycles a buffer
+    // after its last shared_ptr is dropped, so the offscreen worker never sees
+    // its frame rewritten underneath it (a fixed ring of two buffers could be
+    // overwritten while a slow render was still reading the older one).
+    SpectrumFramePtr frame = benchmarkPool_.acquire(benchmarkBaseFrame_->bins.size());
+    if (!frame) {
+        return {};
+    }
+    frame->metadata = benchmarkBaseFrame_->metadata;
+    frame->bins.assign(benchmarkBaseFrame_->bins.begin(), benchmarkBaseFrame_->bins.end());
+    frame->logBins.clear();
+
     if (advancePhase && !frame->bins.empty()) {
         const std::size_t count = frame->bins.size();
         const std::size_t center = static_cast<std::size_t>(
@@ -722,7 +761,22 @@ void MainWindow::refreshStatistics()
     inputRateLabel_->setText(formatRate(sourceStats.intervalFrameRate, QStringLiteral("FPS")));
     displayRateLabel_->setText(formatRate(displayFramesPerSecond_, QStringLiteral("FPS")));
     dataRateLabel_->setText(formatRate(sourceStats.bytesPerSecond, QStringLiteral("B/s")));
-    sourceDropLabel_->setText(QString::number(sourceStats.droppedFrames));
+    if (sourceStats.plFrameDrops > 0 || sourceStats.plFftOverflow
+        || sourceStats.plRfdcMismatch) {
+        QString dropText = QStringLiteral("%1 (PL 组帧 %2")
+            .arg(sourceStats.droppedFrames)
+            .arg(sourceStats.plFrameDrops);
+        if (sourceStats.plFftOverflow) {
+            dropText += QStringLiteral(", FIFO 溢出");
+        }
+        if (sourceStats.plRfdcMismatch) {
+            dropText += QStringLiteral(", I/Q 错位");
+        }
+        dropText += QLatin1Char(')');
+        sourceDropLabel_->setText(dropText);
+    } else {
+        sourceDropLabel_->setText(QString::number(sourceStats.droppedFrames));
+    }
     invalidFrameLabel_->setText(QString::number(pipelineStats.invalidFrames));
     processingDropLabel_->setText(QString::number(pipelineStats.processingDrops));
     publishedFrameLabel_->setText(QStringLiteral("%1 / %2")
@@ -911,7 +965,7 @@ void MainWindow::configureSourceFromUi()
 void MainWindow::applyTraceConfiguration()
 {
     const auto mode = static_cast<TraceMode>(traceModeCombo_->currentData().toInt());
-    const bool isDma = dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr;
+    const bool isDma = usesFixedFrameGeometry();
     pipeline_.setAverageCount(static_cast<std::size_t>(averageCountSpin_->value()));
     pipeline_.setTraceMode(mode);
     averageCountSpin_->setEnabled(!isDma && mode == TraceMode::Average);
@@ -1626,7 +1680,7 @@ void MainWindow::refreshMarkerLabels()
 void MainWindow::handleSpanScaleRequested(const double scaleFactor,
                                           const double anchorFrequencyHz)
 {
-    if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+    if (usesFixedFrameGeometry()) {
         return;
     }
     const double oldCenterHz = centerFrequencySpin_->frequencyHz();
@@ -1656,7 +1710,7 @@ void MainWindow::handleFrequencyPanRequested(const double centerShiftHz)
 void MainWindow::handleFrequencyRangeSelected(const double startFrequencyHz,
                                               const double stopFrequencyHz)
 {
-    if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+    if (usesFixedFrameGeometry()) {
         return;
     }
     if (!std::isfinite(startFrequencyHz) || !std::isfinite(stopFrequencyHz)
@@ -2278,6 +2332,7 @@ QWidget* MainWindow::buildSourceGroup()
     sourceKindCombo_->setObjectName(QStringLiteral("sourceKind"));
     sourceKindCombo_->addItem(tr("模拟数据源 (Simulated)"), static_cast<int>(SpectrumSourceKind::Simulated));
     sourceKindCombo_->addItem(tr("AXI DMA 硬件源 (DMA)"), static_cast<int>(SpectrumSourceKind::Dma));
+    sourceKindCombo_->addItem(tr("离线回放 (Replay dump)"), static_cast<int>(SpectrumSourceKind::Replay));
 
     centerFrequencySpin_ = new FrequencySpinBox(group);
     centerFrequencySpin_->setObjectName(QStringLiteral("centerFrequencyMHz"));
@@ -3680,9 +3735,22 @@ void MainWindow::updateSourceUiState()
     updateHardwareUiState();
 }
 
+bool MainWindow::usesFixedFrameGeometry() const
+{
+    return dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr
+        || dynamic_cast<ReplaySpectrumSource*>(source_.get()) != nullptr;
+}
+
+bool MainWindow::isReplaySource() const
+{
+    return dynamic_cast<ReplaySpectrumSource*>(source_.get()) != nullptr;
+}
+
 void MainWindow::updateHardwareUiState()
 {
     const bool isDma = dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr;
+    const bool isReplay = isReplaySource();
+    const bool fixedGeometry = isDma || isReplay;
     if (hardwareGroup_) {
         hardwareGroup_->setVisible(isDma);
     }
@@ -3717,7 +3785,7 @@ void MainWindow::updateHardwareUiState()
             const QSignalBlocker blocker(centerFrequencySpin_);
             centerFrequencySpin_->setFrequencyHz(centerBeforeAdcHz_);
         }
-        centerFrequencySpin_->setEnabled(!adcCenterLocked);
+        centerFrequencySpin_->setEnabled(!adcCenterLocked && !isReplay);
     }
     lastDmaMode_ = isDma ? hardwareMode : 1;
 
@@ -3745,6 +3813,10 @@ void MainWindow::updateHardwareUiState()
             }
             spanSpin_->setEnabled(false);
             fullRangeSpanHz_ = hardwareSpanHz;
+        } else if (isReplay) {
+            // The dump carries its own centre/span; the axis follows the frame
+            // header, so the spin box is informational and stays locked.
+            spanSpin_->setEnabled(false);
         } else {
             if (lastUiWasDma_) {
                 const QSignalBlocker blocker(spanSpin_);
@@ -3756,29 +3828,29 @@ void MainWindow::updateHardwareUiState()
         }
     }
     if (startFrequencySpin_) {
-        startFrequencySpin_->setEnabled(!isDma);
+        startFrequencySpin_->setEnabled(!fixedGeometry);
     }
     if (stopFrequencySpin_) {
-        stopFrequencySpin_->setEnabled(!isDma);
+        stopFrequencySpin_->setEnabled(!fixedGeometry);
     }
     if (quickSpanWidget_) {
-        quickSpanWidget_->setEnabled(!isDma);
+        quickSpanWidget_->setEnabled(!fixedGeometry);
     }
 
     // DMA log frames already carry the PL trace. The PS trace processor is
     // intentionally bypassed for them, so these controls must not pretend to
     // change DMA data.
     if (traceModeCombo_) {
-        traceModeCombo_->setEnabled(!isDma);
+        traceModeCombo_->setEnabled(!fixedGeometry);
     }
     if (resetTraceButton_) {
-        resetTraceButton_->setEnabled(!isDma);
+        resetTraceButton_->setEnabled(!fixedGeometry);
     }
     if (averageCountSpin_) {
         const bool averageSelected = traceModeCombo_
             && traceModeCombo_->currentData().toInt()
                 == static_cast<int>(TraceMode::Average);
-        averageCountSpin_->setEnabled(!isDma && averageSelected);
+        averageCountSpin_->setEnabled(!fixedGeometry && averageSelected);
     }
 
     if (isDma || lastUiWasDma_ != isDma) {
@@ -3806,16 +3878,34 @@ void MainWindow::handleSourceKindChanged(int index)
         return;
     }
     const auto newKind = static_cast<SpectrumSourceKind>(sourceKindCombo_->itemData(index).toInt());
-    const auto currentKind = (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr)
-        ? SpectrumSourceKind::Dma
-        : SpectrumSourceKind::Simulated;
+    SpectrumSourceKind currentKind = SpectrumSourceKind::Simulated;
+    if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+        currentKind = SpectrumSourceKind::Dma;
+    } else if (dynamic_cast<ReplaySpectrumSource*>(source_.get()) != nullptr) {
+        currentKind = SpectrumSourceKind::Replay;
+    }
     if (newKind == currentKind) {
         return;
     }
 
+    if (newKind == SpectrumSourceKind::Replay) {
+        const QString chosen = QFileDialog::getOpenFileName(
+            this,
+            tr("选择要回放的 DMA dump"),
+            replayPath_.isEmpty() ? QString() : replayPath_,
+            tr("DMA dump (*.bin *.dat);;所有文件 (*)"));
+        if (chosen.isEmpty()) {
+            const QSignalBlocker blocker(sourceKindCombo_);
+            sourceKindCombo_->setCurrentIndex(
+                sourceKindCombo_->findData(static_cast<int>(currentKind)));
+            return;
+        }
+        replayPath_ = chosen;
+    }
+
     const bool wasRunning = (source_->state() == SourceState::Running || source_->state() == SourceState::Starting);
 
-    auto creationResult = createSpectrumSource(newKind);
+    auto creationResult = createSpectrumSource(newKind, replayPath_);
     if (!creationResult.source) {
         QMessageBox::warning(this, tr("切换数据源失败"), creationResult.errorMessage);
         const QSignalBlocker blocker(sourceKindCombo_);
@@ -3828,6 +3918,7 @@ void MainWindow::handleSourceKindChanged(int index)
 
     source_ = std::move(creationResult.source);
     simulationControl_ = dynamic_cast<ISimulationConfigurable*>(source_.get());
+    replayGeometrySynced_ = false;
 
     connect(source_.get(), &ISpectrumSource::stateChanged,
             this, &MainWindow::handleSourceState);

@@ -47,8 +47,8 @@ void ExportTests::writesCompleteCsvSnapshot()
     QVERIFY(data.contains("# amplitude_unit,dBFS\n"));
     QVERIFY(data.contains("# calibrated,false\n"));
     QVERIFY(data.contains("bin,frequency_hz,amplitude_dbfs\n"));
-    QVERIFY(data.contains("0,90000000.000000,-100.000000\n"));
-    QVERIFY(data.contains("3,105000000.000000,-90.000000\n"));
+    QVERIFY(data.contains("0,92500000.000000,-100.000000\n"));
+    QVERIFY(data.contains("3,107500000.000000,-90.000000\n"));
 }
 
 void ExportTests::writesLogBinsCsvSnapshot()
@@ -72,8 +72,8 @@ void ExportTests::writesLogBinsCsvSnapshot()
     QFile file(path);
     QVERIFY(file.open(QIODevice::ReadOnly));
     const QByteArray data = file.readAll();
-    QVERIFY(data.contains("0,-2.000000,-10.000000\n"));
-    QVERIFY(data.contains("3,1.000000,-40.000000\n"));
+    QVERIFY(data.contains("0,-1.500000,-10.000000\n"));
+    QVERIFY(data.contains("3,1.500000,-40.000000\n"));
 }
 
 void ExportTests::writesDynamicUnitAndCalibrationMetadata_data()

@@ -311,12 +311,12 @@ void FrequencySpinBox::onUnitComboIndexChanged(const int index)
     updateSpinBoxRangeAndDecimals(newUnit);
 
     const double newDisplayVal = currentHz_ / unitMultiplier(newUnit);
-    const QSignalBlocker blocker(this);
-    setValue(newDisplayVal);
+    {
+        const QSignalBlocker blocker(this);
+        setValue(newDisplayVal);
+    }
 
     isSyncing_ = false;
-    emit frequencyChanged(currentHz_);
-    emit editingFinished();
 }
 
 void FrequencySpinBox::onEditingFinished()

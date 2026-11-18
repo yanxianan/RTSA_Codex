@@ -9,8 +9,6 @@ namespace rtsa {
 struct EnvelopeColumn {
     float minimum = 0.0F;
     float maximum = 0.0F;
-    std::int16_t minimumRaw = 0;
-    std::int16_t maximumRaw = 0;
     std::size_t firstBin = 0;
     std::size_t lastBin = 0;
     bool valid = false;
@@ -26,7 +24,8 @@ public:
     static void reduce(const std::int16_t* bins,
                        std::size_t binCount,
                        std::size_t pixelWidth,
-                       std::vector<EnvelopeColumn>& output);
+                       std::vector<EnvelopeColumn>& output,
+                       float offsetDb = 0.0F);
 };
 
 } // namespace rtsa

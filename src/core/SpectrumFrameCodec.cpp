@@ -1,6 +1,7 @@
 #include "core/SpectrumFrameCodec.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace rtsa {
@@ -63,22 +64,65 @@ bool isSupportedSpectrumBinCount(const std::uint32_t binCount) noexcept
 
 double windowEnbwFactor(const std::uint8_t windowType) noexcept
 {
+    // ENBW in bins = noise power gain / (coherent gain)^2. The value for the
+    // Blackman-Harris type was measured from the RTL coefficient ROM
+    // (blackman_harris_1024_q17.coe); the rest are the standard figures.
     switch (windowType) {
-    case 0:
-        return 1.00;
-    case 1:
-        return 1.50;
-    case 2:
-        return 1.36;
-    case 3:
-        return 1.73;
-    case 4:
-        return 1.90;
-    case 5:
-        return 3.77;
+    case kWindowRectangular:
+        return 1.0000;
+    case kWindowHann:
+        return 1.5000;
+    case kWindowHamming:
+        return 1.3628;
+    case kWindowBlackman:
+        return 1.7269;
+    case kWindowBlackmanHarris:
+        return 2.0063;
+    case kWindowFlatTop:
+        return 3.7702;
     default:
-        return 1.00;
+        return 1.0000;
     }
+}
+
+double windowCoherentGain(const std::uint8_t windowType) noexcept
+{
+    switch (windowType) {
+    case kWindowRectangular:
+        return 1.000000;
+    case kWindowHann:
+        return 0.500000;
+    case kWindowHamming:
+        return 0.540000;
+    case kWindowBlackman:
+        return 0.420000;
+    case kWindowBlackmanHarris:
+        // mean(w/peak) of blackman_harris_1024_q17.coe.
+        return 0.358402;
+    case kWindowFlatTop:
+        return 0.215579;
+    default:
+        return 1.000000;
+    }
+}
+
+double normalizationOffsetDb(const std::uint32_t binCount,
+                             const std::uint8_t windowType) noexcept
+{
+    if (binCount == 0U) {
+        return 0.0;
+    }
+    const double reference = static_cast<double>(kNormalizationReferenceBinCount)
+        * windowCoherentGain(kNormalizationReferenceWindowType);
+    const double current = static_cast<double>(binCount)
+        * windowCoherentGain(windowType);
+    if (reference <= 0.0 || current <= 0.0) {
+        return 0.0;
+    }
+    // The peak bin of a windowed FFT grows as N * CG, so a longer FFT or a
+    // window with more coherent gain pushes every reading up. Subtract that
+    // growth relative to the reference configuration.
+    return -20.0 * std::log10(current / reference);
 }
 
 bool parseSpectrumFrameHeader(const std::uint8_t* data,
@@ -168,6 +212,53 @@ bool copyInt16LogBins(const std::uint8_t* payload,
         const auto middle = output.begin() + static_cast<std::ptrdiff_t>(binCount / 2U);
         std::rotate(output.begin(), middle, output.end());
     }
+    return true;
+}
+
+bool decodeFrame(const SpectrumFrameHeader& header,
+                 const std::uint8_t* payload,
+                 const std::size_t payloadBytes,
+                 SpectrumFrame& frame,
+                 SpectrumFrameParseError& error) noexcept
+{
+    if (!copyInt16LogBins(payload, payloadBytes, header.binCount,
+                          header.fftShift(), frame.logBins, error)) {
+        return false;
+    }
+
+    const double spanHz = static_cast<double>(header.spanHz);
+    const double rbwHz = header.binCount > 0U
+        ? spanHz / static_cast<double>(header.binCount)
+        : 0.0;
+
+    auto& metadata = frame.metadata;
+    metadata.sequence = header.sequence;
+    // The PL emits a 312.5 MHz tick counter; 3.2 ns per tick.
+    metadata.timestampNs = header.timestampTicks != 0U
+        ? static_cast<std::uint64_t>(static_cast<double>(header.timestampTicks) * 3.2)
+        : 0U;
+    metadata.plTimestampTicks = header.timestampTicks;
+    metadata.centerFrequencyHz = static_cast<double>(header.centerFrequencyHz);
+    metadata.spanHz = spanHz;
+    metadata.rbwHz = rbwHz;
+    metadata.enbwHz = rbwHz * windowEnbwFactor(header.windowType);
+    metadata.calibrationOffsetDb =
+        static_cast<double>(header.calibrationOffsetDbQ16_16) / 65536.0;
+    metadata.normalizationDb =
+        normalizationOffsetDb(header.binCount, header.windowType);
+    metadata.binCount = header.binCount;
+    metadata.accumulationFrames = std::max<std::uint16_t>(1U, header.accumulationFrames);
+    metadata.traceMode = header.traceMode;
+    metadata.windowType = header.windowType;
+    metadata.dataFormat = header.dataFormat;
+    metadata.configEpoch = header.configEpoch;
+    metadata.configurationEpoch = header.configEpoch;
+    metadata.fftShift = true;
+    metadata.calibrated = header.calibrated();
+    metadata.unit = header.unit == 1U ? AmplitudeUnit::Dbm
+        : header.unit == 2U ? AmplitudeUnit::Dbc
+        : AmplitudeUnit::Dbfs;
+    metadata.flags = header.flags;
     return true;
 }
 

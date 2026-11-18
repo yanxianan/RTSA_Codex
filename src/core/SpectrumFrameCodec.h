@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/SpectrumFrame.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -62,7 +64,29 @@ std::size_t bytesPerSpectrumBin(std::uint8_t dataFormat) noexcept;
 std::size_t spectrumFrameBytes(std::uint32_t binCount,
                                std::uint8_t dataFormat) noexcept;
 bool isSupportedSpectrumBinCount(std::uint32_t binCount) noexcept;
+
+// Window types as carried in the V1 header's window_type field.
+inline constexpr std::uint8_t kWindowRectangular = 0U;
+inline constexpr std::uint8_t kWindowHann = 1U;
+inline constexpr std::uint8_t kWindowHamming = 2U;
+inline constexpr std::uint8_t kWindowBlackman = 3U;
+inline constexpr std::uint8_t kWindowBlackmanHarris = 4U;
+inline constexpr std::uint8_t kWindowFlatTop = 5U;
+
+// The PL's constant dB trim was estimated on this configuration, so the
+// normalisation correction is exactly zero here.
+inline constexpr std::uint32_t kNormalizationReferenceBinCount = 1024U;
+inline constexpr std::uint8_t kNormalizationReferenceWindowType = kWindowBlackmanHarris;
+
+// Equivalent noise bandwidth in bins (noise gain / coherent gain squared).
 double windowEnbwFactor(std::uint8_t windowType) noexcept;
+
+// Coherent gain of the window, normalised so the peak coefficient is 1.0.
+double windowCoherentGain(std::uint8_t windowType) noexcept;
+
+// dB to add to a raw bin value so that one bin keeps meaning "power in one
+// RBW" when the FFT length or the window differs from the reference.
+double normalizationOffsetDb(std::uint32_t binCount, std::uint8_t windowType) noexcept;
 
 bool parseSpectrumFrameHeader(const std::uint8_t* data,
                               std::size_t availableBytes,
@@ -75,5 +99,15 @@ bool copyInt16LogBins(const std::uint8_t* payload,
                       bool alreadyFftShifted,
                       std::vector<std::int16_t>& output,
                       SpectrumFrameParseError& error) noexcept;
+
+// Copy the payload into frame.logBins and fill every metadata field that the
+// V1 header carries (sequence, centre/span, RBW, ENBW, unit, calibration,
+// epoch, flags). Shared by the DMA source and the replay source so both paths
+// interpret a frame identically.
+bool decodeFrame(const SpectrumFrameHeader& header,
+                 const std::uint8_t* payload,
+                 std::size_t payloadBytes,
+                 SpectrumFrame& frame,
+                 SpectrumFrameParseError& error) noexcept;
 
 } // namespace rtsa

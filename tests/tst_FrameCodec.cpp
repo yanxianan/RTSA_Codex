@@ -95,6 +95,12 @@ private slots:
     void plRegisterMapWritesConfiguration();
     void ddsPhaseAndSampleRateConversions();
     void logBinsApplyCalibrationOffset();
+    void normalizationIsZeroForReferenceConfiguration();
+    void normalizationCompensatesFftLength();
+    void normalizationCompensatesWindowGain();
+    void windowFactorsMatchRtlCoefficients();
+    void calibrationProfileReportsGainDrift();
+    void plRegisterMapReadsDataPathDiagnostics();
 };
 
 void FrameCodecTests::parsesValidHeader()
@@ -210,12 +216,15 @@ void FrameCodecTests::reducesInt16LogEnvelope()
     std::vector<EnvelopeColumn> columns;
     EnvelopeReducer::reduce(bins.data(), bins.size(), 2U, columns);
     QCOMPARE(columns.size(), std::size_t(2U));
-    QCOMPARE(columns[0].minimumRaw, std::int16_t(-2000));
-    QCOMPARE(columns[0].maximumRaw, std::int16_t(-1000));
-    QCOMPARE(columns[1].minimumRaw, std::int16_t(-1500));
-    QCOMPARE(columns[1].maximumRaw, std::int16_t(-500));
     QCOMPARE(columns[0].minimum, -20.0F);
+    QCOMPARE(columns[0].maximum, -10.0F);
+    QCOMPARE(columns[1].minimum, -15.0F);
     QCOMPARE(columns[1].maximum, -5.0F);
+
+    const std::vector<std::int16_t> calibratedBins { -6000 };
+    EnvelopeReducer::reduce(calibratedBins.data(), calibratedBins.size(), 1U,
+                            columns, -190.0F);
+    QCOMPARE(columns[0].maximum, -250.0F);
 }
 
 void FrameCodecTests::pipelineAcceptsLogFramesWithoutDoubleTrace()
@@ -408,6 +417,115 @@ void FrameCodecTests::logBinsApplyCalibrationOffset()
     frame.logBins = { -1000, -2000 };
     QCOMPARE(frame.binDb(0), -200.0F);
     QCOMPARE(frame.binDb(1), -210.0F);
+}
+
+void FrameCodecTests::normalizationIsZeroForReferenceConfiguration()
+{
+    // 1024 bins with the 4-term Blackman-Harris window is the configuration the
+    // PL's constant dB trim was estimated on, so nothing is added there.
+    QCOMPARE(normalizationOffsetDb(1024U, kWindowBlackmanHarris), 0.0);
+
+    const auto bytes = makeFrame(1024U, true);
+    SpectrumFrameHeader header;
+    SpectrumFrameParseError error = SpectrumFrameParseError::None;
+    QVERIFY(parseSpectrumFrameHeader(bytes.data(), bytes.size(), header, error));
+    SpectrumFrame frame;
+    QVERIFY(decodeFrame(header,
+                        bytes.data() + kSpectrumFrameHeaderBytes,
+                        bytes.size() - kSpectrumFrameHeaderBytes,
+                        frame,
+                        error));
+    QCOMPARE(frame.metadata.normalizationDb, 0.0);
+    QCOMPARE(frame.totalOffsetDb(), 0.0F);
+}
+
+void FrameCodecTests::normalizationCompensatesFftLength()
+{
+    // A windowed FFT peak grows as N * CG, i.e. +6.02 dB per doubling.
+    const double offset4k = normalizationOffsetDb(4096U, kWindowBlackmanHarris);
+    QVERIFY(std::abs(offset4k + 20.0 * std::log10(4.0)) < 1.0e-9);
+
+    // The same tone must read the same dBFS at 1024 and 4096 bins even though
+    // the raw payload is 12.04 dB higher at 4096.
+    SpectrumFrame reference;
+    reference.metadata.binCount = 1U;
+    reference.metadata.calibrationOffsetDb = -190.0;
+    reference.metadata.normalizationDb = normalizationOffsetDb(1024U, kWindowBlackmanHarris);
+    reference.logBins = { -10000 };
+
+    SpectrumFrame longer = reference;
+    longer.metadata.normalizationDb = offset4k;
+    longer.logBins = { static_cast<std::int16_t>(-10000 + 1204) };
+
+    QVERIFY(std::abs(reference.binDb(0) - longer.binDb(0)) < 0.05F);
+}
+
+void FrameCodecTests::normalizationCompensatesWindowGain()
+{
+    const double offset = normalizationOffsetDb(1024U, kWindowBlackmanHarris)
+        - normalizationOffsetDb(1024U, kWindowRectangular);
+    // Rectangular passes 20*log10(1 / 0.358402) = 8.91 dB more signal, so the
+    // rectified reading has to remove exactly that much.
+    QVERIFY(std::abs(offset - 8.913) < 0.01);
+}
+
+void FrameCodecTests::windowFactorsMatchRtlCoefficients()
+{
+    // Measured from blackman_harris_1024_q17.coe (peak-normalised Q1.17).
+    QVERIFY(std::abs(windowCoherentGain(kWindowBlackmanHarris) - 0.358402) < 1.0e-6);
+    QVERIFY(std::abs(windowEnbwFactor(kWindowBlackmanHarris) - 2.0063) < 1.0e-4);
+
+    const double rbwHz = 9765625.0 / 1024.0;
+    QVERIFY(std::abs(rbwHz - 9536.743) < 0.01);
+    QVERIFY(std::abs(rbwHz * windowEnbwFactor(kWindowBlackmanHarris) - 19133.7) < 1.0);
+}
+
+void FrameCodecTests::calibrationProfileReportsGainDrift()
+{
+    PlConfig config;
+    QVERIFY(matchesCalibrationProfile(config));
+    QCOMPARE(digitalGainDeltaDb(config), 0.0);
+
+    // Five CIC stages: doubling the rate adds 100*log10(2) = 30.10 dB.
+    PlConfig faster = config;
+    faster.cicRate = 16U;
+    QVERIFY(!matchesCalibrationProfile(faster));
+    QVERIFY(std::abs(digitalGainDeltaDb(faster) - 30.103) < 0.01);
+
+    // Five bits less truncation removes exactly the same amount.
+    PlConfig lessTrunc = config;
+    lessTrunc.cicTrunc = 26U;
+    QVERIFY(std::abs(digitalGainDeltaDb(lessTrunc) - 30.103) < 0.01);
+
+    PlConfig both = config;
+    both.cicRate = 16U;
+    both.cicTrunc = 26U;
+    QVERIFY(std::abs(digitalGainDeltaDb(both) - 60.206) < 0.01);
+
+    // The CIC bypass path is not comparable on a dB scale.
+    PlConfig bypass = config;
+    bypass.cicRate = 1U;
+    QCOMPARE(digitalGainDeltaDb(bypass), 0.0);
+}
+
+void FrameCodecTests::plRegisterMapReadsDataPathDiagnostics()
+{
+    std::array<std::uint32_t, 2048U> memory {};
+    PlRegisterMap registers;
+    QVERIFY(registers.attachMemoryForTest(memory.data(), memory.size()));
+
+    auto diagnostics = registers.readDiagnostics();
+    QVERIFY(diagnostics.valid);
+    QCOMPARE(diagnostics.frameDropCount, 0U);
+    QVERIFY(!diagnostics.fftFifoOverflow);
+    QVERIFY(!diagnostics.rfdcValidMismatch);
+
+    memory[kPlRegFrameDropCount / 4U] = 42U;
+    memory[kPlRegDataPathStatus / 4U] = 0x3U;
+    diagnostics = registers.readDiagnostics();
+    QCOMPARE(diagnostics.frameDropCount, 42U);
+    QVERIFY(diagnostics.fftFifoOverflow);
+    QVERIFY(diagnostics.rfdcValidMismatch);
 }
 
 } // namespace rtsa

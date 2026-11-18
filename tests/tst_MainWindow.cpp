@@ -794,6 +794,13 @@ void MainWindowTests::frequencySpinBoxSeparatesValueAndUnitWithAutoScaling()
     QCOMPARE(spin.value(), 1.0);
     QCOMPARE(spin.frequencyHz(), 1000.0e6);
 
+    QSignalSpy editSpy(&spin, &QDoubleSpinBox::editingFinished);
+    QSignalSpy frequencySpy(&spin, &FrequencySpinBox::frequencyChanged);
+    spin.unitComboBox()->setCurrentIndex(
+        static_cast<int>(FrequencySpinBox::Unit::MHz));
+    QCOMPARE(editSpy.count(), 0);
+    QCOMPARE(frequencySpy.count(), 0);
+
     // Compound widget layout test
     QWidget* compound = spin.createCompoundWidget();
     QVERIFY(compound);
@@ -1106,7 +1113,8 @@ void MainWindowTests::autoTuneLocatesSignalAndAdjustsSpanAndAmplitude()
 
     // Verify Marker 1 is enabled and at 1.2 GHz
     QVERIFY(plot->isMarkerEnabled(0));
-    QCOMPARE(plot->markerMeasurement(0).frequencyHz, 1.2e9);
+    QVERIFY(std::abs(plot->markerMeasurement(0).frequencyHz - 1.2e9)
+            <= 1.0e6);
 
     // Verify plotRect right alignment between spectrum plot and waterfall plot
     auto* waterfall = window.findChild<WaterfallPlotWidget*>(QStringLiteral("waterfallPlot"));

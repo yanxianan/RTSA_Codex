@@ -97,7 +97,6 @@ private:
     int themeIndex_ = 0;
     QColor customBgColor_;
     ConstSpectrumFramePtr frame_;
-    std::uint64_t geometrySequence_ = 0;
     std::vector<EnvelopeColumn> envelope_;
     QVector<QLine> envelopeLines_;
     QVector<QPoint> peakPolyline_;

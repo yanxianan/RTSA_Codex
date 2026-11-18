@@ -745,9 +745,12 @@ void SpectrumPlotWidget::mouseReleaseEvent(QMouseEvent* event)
                 QPoint(selection.left(), selection.center().y()));
             const std::size_t lastBin = binAtPosition(
                 QPoint(selection.right(), selection.center().y()));
-            double startHz = FrequencyMapper::frequencyForBin(frame_->metadata, firstBin);
-            double stopHz = FrequencyMapper::frequencyForBin(frame_->metadata, lastBin)
-                + FrequencyMapper::binWidthHz(frame_->metadata);
+            const double binWidthHz =
+                FrequencyMapper::binWidthHz(frame_->metadata);
+            double startHz = FrequencyMapper::frequencyForBin(
+                frame_->metadata, firstBin) - binWidthHz * 0.5;
+            double stopHz = FrequencyMapper::frequencyForBin(
+                frame_->metadata, lastBin) + binWidthHz * 0.5;
             if (startHz > stopHz) {
                 std::swap(startHz, stopHz);
             }
@@ -949,29 +952,29 @@ std::vector<std::size_t> SpectrumPlotWidget::findPeaks() const
         return peaks;
     }
 
-    std::vector<float> data;
-    data.reserve(frame_->binCount());
+    std::vector<float> binValues;
+    binValues.reserve(frame_->binCount());
     for (std::size_t index = 0; index < frame_->binCount(); ++index) {
-        data.push_back(frame_->binDb(index));
+        binValues.push_back(frame_->binDb(index));
     }
-    const std::size_t n = data.size();
+    const std::size_t n = binValues.size();
     constexpr float kExcursion = 3.0F; // 工业标准 3 dB 峰值凸起高度 (Peak Excursion)
 
     for (std::size_t i = 0; i < n; ++i) {
-        const float val = data[i];
+        const float val = binValues[i];
         if (!std::isfinite(val) || val < peakThreshold_) {
             continue;
         }
 
         // 1. 局部极大值条件（不低于相邻有效采样点）
-        const bool notBelowLeft = (i == 0 || !std::isfinite(data[i - 1]) || val >= data[i - 1]);
-        const bool notBelowRight = (i + 1 == n || !std::isfinite(data[i + 1]) || val >= data[i + 1]);
+        const bool notBelowLeft = (i == 0 || !std::isfinite(binValues[i - 1]) || val >= binValues[i - 1]);
+        const bool notBelowRight = (i + 1 == n || !std::isfinite(binValues[i + 1]) || val >= binValues[i + 1]);
         if (!notBelowLeft || !notBelowRight) {
             continue;
         }
 
         // 如果是平顶峰，仅保留平顶区间的首个点避免重复
-        if (i > 0 && data[i - 1] == val) {
+        if (i > 0 && binValues[i - 1] == val) {
             continue;
         }
 
@@ -979,7 +982,7 @@ std::vector<std::size_t> SpectrumPlotWidget::findPeaks() const
         float leftMin = val;
         bool leftValid = false;
         for (std::size_t l = i; l > 0; --l) {
-            const float lv = data[l - 1];
+            const float lv = binValues[l - 1];
             if (!std::isfinite(lv)) {
                 break;
             }
@@ -1008,7 +1011,7 @@ std::vector<std::size_t> SpectrumPlotWidget::findPeaks() const
         float rightMin = val;
         bool rightValid = false;
         for (std::size_t r = i + 1; r < n; ++r) {
-            const float rv = data[r];
+            const float rv = binValues[r];
             if (!std::isfinite(rv)) {
                 break;
             }
@@ -1044,14 +1047,14 @@ std::vector<std::size_t> SpectrumPlotWidget::findPeaks() const
                 continue;
             }
             const std::size_t prev = filtered.back();
-            float valley = std::min(data[prev], data[p]);
+            float valley = std::min(binValues[prev], binValues[p]);
             for (std::size_t k = prev + 1; k < p; ++k) {
-                if (std::isfinite(data[k]) && data[k] < valley) {
-                    valley = data[k];
+                if (std::isfinite(binValues[k]) && binValues[k] < valley) {
+                    valley = binValues[k];
                 }
             }
-            if (data[prev] - valley < kExcursion && data[p] - valley < kExcursion) {
-                if (data[p] > data[prev]) {
+            if (binValues[prev] - valley < kExcursion && binValues[p] - valley < kExcursion) {
+                if (binValues[p] > binValues[prev]) {
                     filtered.back() = p;
                 }
             } else {
@@ -1062,15 +1065,6 @@ std::vector<std::size_t> SpectrumPlotWidget::findPeaks() const
     }
 
     return peaks;
-}
-
-bool SpectrumPlotWidget::isPeak(const std::size_t bin) const noexcept
-{
-    if (!frame_ || bin >= frame_->binCount()) {
-        return false;
-    }
-    const auto peaks = findPeaks();
-    return std::find(peaks.begin(), peaks.end(), bin) != peaks.end();
 }
 
 void SpectrumPlotWidget::searchAdjacentPeak(const int direction)

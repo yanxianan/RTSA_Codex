@@ -48,7 +48,7 @@ void CoreTests::frequencyMappingClampsAtEdges()
     metadata.binCount = 100;
 
     QCOMPARE(FrequencyMapper::binWidthHz(metadata), 200000.0);
-    QCOMPARE(FrequencyMapper::frequencyForBin(metadata, 0), 90.0e6);
+    QCOMPARE(FrequencyMapper::frequencyForBin(metadata, 0), 90.1e6);
     QCOMPARE(FrequencyMapper::nearestBinForFrequency(metadata, 10.0e6), std::size_t(0));
     QCOMPARE(FrequencyMapper::nearestBinForFrequency(metadata, 200.0e6), std::size_t(99));
 }
@@ -149,12 +149,16 @@ void CoreTests::framePoolEnforcesCapacityAndReusesFrames()
     QVERIFY(first);
     QVERIFY(second);
     QVERIFY(!exhausted);
+    // Two live frames must be distinct objects: a frame that is still
+    // referenced elsewhere is never handed out again and rewritten.
+    QVERIFY(first.get() != second.get());
     QCOMPARE(pool.allocatedCount(), std::size_t(2));
 
     first.reset();
     QCOMPARE(pool.availableCount(), std::size_t(1));
     auto reused = pool.acquire(4096);
     QVERIFY(reused);
+    QVERIFY(reused.get() != second.get());
     QCOMPARE(reused->bins.size(), std::size_t(4096));
     QCOMPARE(pool.allocatedCount(), std::size_t(2));
 }

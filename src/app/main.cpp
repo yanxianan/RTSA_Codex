@@ -86,6 +86,10 @@ int main(int argc, char* argv[])
     QCommandLineOption scenarioOption(QStringLiteral("scenario"),
                                       QStringLiteral("Load a versioned JSON simulation scenario."),
                                       QStringLiteral("path"));
+    QCommandLineOption replayFileOption(
+        QStringLiteral("replay-file"),
+        QStringLiteral("Dump captured with dd from /dev/rtsa_dma; required for --source replay."),
+        QStringLiteral("path"));
     QCommandLineOption logDirectoryOption(QStringLiteral("log-dir"),
                                           QStringLiteral("Directory for rotating application logs."),
                                           QStringLiteral("path"));
@@ -111,6 +115,7 @@ int main(int argc, char* argv[])
     parser.addOption(renderDiagnosticsOption);
     parser.addOption(renderBenchmarkOption);
     parser.addOption(scenarioOption);
+    parser.addOption(replayFileOption);
     parser.addOption(logDirectoryOption);
     parser.addOption(logLevelOption);
     parser.addOption(logMaximumBytesOption);
@@ -194,6 +199,28 @@ int main(int argc, char* argv[])
         return 3;
     }
 
+    QString replayPath;
+    if (parser.isSet(replayFileOption)) {
+        if (sourceKind != rtsa::SpectrumSourceKind::Replay) {
+            sourceError = QStringLiteral("--replay-file 只能与 --source replay 一起使用。");
+            logger.log(rtsa::LogLevel::Error,
+                       QStringLiteral("replay"),
+                       QStringLiteral("source-mismatch"),
+                       sourceError);
+            qCritical().noquote() << sourceError;
+            return 5;
+        }
+        replayPath = parser.value(replayFileOption);
+    } else if (sourceKind == rtsa::SpectrumSourceKind::Replay) {
+        sourceError = QStringLiteral("--source replay 需要 --replay-file <path>。");
+        logger.log(rtsa::LogLevel::Error,
+                   QStringLiteral("replay"),
+                   QStringLiteral("missing-file"),
+                   sourceError);
+        qCritical().noquote() << sourceError;
+        return 5;
+    }
+
     rtsa::SimulationConfig scenarioConfiguration;
     bool hasScenario = false;
     if (parser.isSet(scenarioOption)) {
@@ -223,7 +250,8 @@ int main(int argc, char* argv[])
                    QStringLiteral("loaded"),
                    scenario.scenarioName);
     }
-    rtsa::SourceCreationResult sourceResult = rtsa::createSpectrumSource(sourceKind);
+    rtsa::SourceCreationResult sourceResult =
+        rtsa::createSpectrumSource(sourceKind, replayPath);
     if (!sourceResult.source) {
         logger.log(rtsa::LogLevel::Error,
                    QStringLiteral("source"),

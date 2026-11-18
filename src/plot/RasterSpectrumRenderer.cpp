@@ -71,9 +71,13 @@ void RasterSpectrumRenderer::setAppearance(const QColor& traceColor,
 
 void RasterSpectrumRenderer::setFrame(ConstSpectrumFramePtr frame)
 {
+    const bool samePublication =
+        frame_ && frame
+        && frame->metadata.publicationSequence != 0U
+        && frame_->metadata.publicationSequence == frame->metadata.publicationSequence
+        && frame_->metadata.configurationEpoch == frame->metadata.configurationEpoch;
     if (frame_ && frame
-        && frame_->metadata.sequence == frame->metadata.sequence
-        && frame_->metadata.configurationEpoch == frame->metadata.configurationEpoch) {
+        && (frame_.get() == frame.get() || samePublication)) {
         return;
     }
 
@@ -495,7 +499,6 @@ void RasterSpectrumRenderer::rebuildGeometry()
     envelope_.clear();
     envelopeLines_.clear();
     peakPolyline_.clear();
-    geometrySequence_ = 0;
 
     if (!frame_ || !frame_->isConsistent() || plotRect_.width() <= 0 || plotRect_.height() <= 0) {
         lastTimings_.geometryMs +=
@@ -507,7 +510,8 @@ void RasterSpectrumRenderer::rebuildGeometry()
         EnvelopeReducer::reduce(frame_->logBins.data(),
                                 frame_->logBins.size(),
                                 static_cast<std::size_t>(plotRect_.width()),
-                                envelope_);
+                                envelope_,
+                                frame_->totalOffsetDb());
     } else {
         EnvelopeReducer::reduce(frame_->bins.data(),
                                 frame_->bins.size(),
@@ -531,7 +535,6 @@ void RasterSpectrumRenderer::rebuildGeometry()
         // envelopeLines_.append(QLine(x, topY, x, bottomY));
         peakPolyline_.append(QPoint(x, topY));
     }
-    geometrySequence_ = frame_->metadata.sequence;
     lastTimings_.geometryMs +=
         static_cast<double>(geometryTimer.nsecsElapsed()) / 1.0e6;
 }
@@ -541,8 +544,9 @@ int RasterSpectrumRenderer::yForAmplitude(const float amplitude) const noexcept
     const float safeAmp = std::isfinite(amplitude) ? amplitude : bottomLevel_;
     const float range = std::max(1.0F, referenceLevel_ - bottomLevel_);
     const float normalized = std::clamp((referenceLevel_ - safeAmp) / range, 0.0F, 1.0F);
+    const int pixelSpan = std::max(0, plotRect_.height() - 1);
     return plotRect_.top()
-        + static_cast<int>(std::lround(normalized * static_cast<float>(plotRect_.height())));
+        + static_cast<int>(std::lround(normalized * static_cast<float>(pixelSpan)));
 }
 
 QString RasterSpectrumRenderer::formatFrequency(const double frequencyHz) const

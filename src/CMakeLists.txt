@@ -4,6 +4,8 @@ add_library(rtsa_core STATIC
     core/EnvelopeReducer.h
     core/FramePool.cpp
     core/FramePool.h
+    core/FrameDumpReader.cpp
+    core/FrameDumpReader.h
     core/FrequencyMapper.cpp
     core/FrequencyMapper.h
     core/LatestFrameStore.cpp
@@ -56,6 +58,8 @@ add_executable(rtsa_app
     sources/SimulatedSpectrumSource.h
     sources/DmaSpectrumSource.cpp
     sources/DmaSpectrumSource.h
+    sources/ReplaySpectrumSource.cpp
+    sources/ReplaySpectrumSource.h
     sources/SimulationScenarioLoader.cpp
     sources/SimulationScenarioLoader.h
     sources/SimulationScenarioWriter.cpp

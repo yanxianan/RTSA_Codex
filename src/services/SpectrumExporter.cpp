@@ -43,13 +43,21 @@ ExportResult SpectrumExporter::writeCsv(const ConstSpectrumFramePtr& frame,
 
     const auto& metadata = frame->metadata;
     QByteArray header;
-    header.reserve(320);
+    header.reserve(560);
     header += "# RTSA spectrum snapshot\n";
+    header += "# amplitude_definition,power_in_rbw\n";
     header += "# sequence," + QByteArray::number(static_cast<qulonglong>(metadata.sequence)) + "\n";
     header += "# timestamp_ns," + QByteArray::number(static_cast<qulonglong>(metadata.timestampNs)) + "\n";
     header += "# center_frequency_hz," + QByteArray::number(metadata.centerFrequencyHz, 'f', 6) + "\n";
     header += "# span_hz," + QByteArray::number(metadata.spanHz, 'f', 6) + "\n";
     header += "# bin_count," + QByteArray::number(static_cast<qulonglong>(metadata.binCount)) + "\n";
+    header += "# rbw_hz," + QByteArray::number(metadata.rbwHz, 'f', 3) + "\n";
+    header += "# enbw_hz," + QByteArray::number(metadata.enbwHz, 'f', 3) + "\n";
+    header += "# window_type," + QByteArray::number(static_cast<unsigned>(metadata.windowType)) + "\n";
+    header += "# calibration_offset_db,"
+        + QByteArray::number(metadata.calibrationOffsetDb, 'f', 3) + "\n";
+    header += "# normalization_db,"
+        + QByteArray::number(metadata.normalizationDb, 'f', 3) + "\n";
     header += "# amplitude_unit," + QByteArray(amplitudeUnitSymbol(metadata.unit)) + "\n";
     header += "# calibrated," + QByteArray(metadata.calibrated ? "true" : "false") + "\n";
     header += "bin,frequency_hz," + QByteArray(amplitudeCsvColumnName(metadata.unit)) + "\n";

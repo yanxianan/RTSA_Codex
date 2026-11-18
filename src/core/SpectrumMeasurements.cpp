@@ -43,8 +43,9 @@ BinRange mapRange(const SpectrumFrame& frame,
     if (!std::isfinite(binWidthHz) || binWidthHz <= 0.0) {
         return {};
     }
-    const double firstPosition = (startHz - viewStartHz) / binWidthHz;
-    const double endPosition = (stopHz - viewStartHz) / binWidthHz;
+    // Bin centers are at start + (bin + 0.5) * width.
+    const double firstPosition = (startHz - viewStartHz) / binWidthHz - 0.5;
+    const double endPosition = (stopHz - viewStartHz) / binWidthHz - 0.5;
     const auto first = static_cast<std::size_t>(std::clamp(
         std::ceil(firstPosition), 0.0, static_cast<double>(frame.binCount())));
     const auto end = static_cast<std::size_t>(std::clamp(

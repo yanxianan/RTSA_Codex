@@ -31,6 +31,20 @@ inline constexpr std::uint32_t kPlRegCicConfigValid = 0x21CU;
 inline constexpr std::uint32_t kPlRegCicConfigBusy = 0x220U;
 inline constexpr std::uint32_t kPlRegMaxHoldFrames = 0x224U;
 
+// Read-only data-path health counters.
+inline constexpr std::uint32_t kPlRegFrameDropCount = 0x138U;
+inline constexpr std::uint32_t kPlRegDataPathStatus = 0x13CU;
+
+// Digital gain profile the -190 dB trim was estimated on.  The CIC has five
+// stages (gain R^5), so changing the rate or the truncation moves the datapath
+// gain; the absolute dBFS reference only holds for this profile.
+struct PlCalibrationProfile {
+    std::uint16_t cicRate = 8U;
+    std::uint8_t hbLevel = 2U;
+    std::uint8_t cicTrunc = 31U;
+};
+inline constexpr PlCalibrationProfile kPlCalibrationProfile {};
+
 inline constexpr double kPlAdcSampleRateHz = 312.5e6;
 inline constexpr double kPlDdsEffectiveSampleRateHz = 1.25e9;
 
@@ -57,6 +71,16 @@ struct PlConfig {
     double ddsFrequencyHz = 1.5e6;
 };
 
+// True when the digital gain matches the profile the dBFS trim was estimated
+// on.  HB level does not change the gain (each halfband has unity passband
+// gain), but it is part of the profile for traceability.
+bool matchesCalibrationProfile(const PlConfig& config) noexcept;
+
+// Gain offset of the current configuration relative to the calibration
+// profile, in dB.  Informational: it is reported, not applied, because the
+// truncation knob is the operator's manual gain trim.
+double digitalGainDeltaDb(const PlConfig& config) noexcept;
+
 class PlRegisterMap final {
 public:
     PlRegisterMap() = default;
@@ -81,6 +105,17 @@ public:
     bool readRegister(std::uint32_t offset, std::uint32_t& value) const noexcept;
     bool readConfigBusy(bool& busy) const noexcept;
     bool readActiveEpoch(std::uint16_t& epoch) const noexcept;
+
+    // Data-path health reported by the PL: frames the formatter refused to
+    // start (whole-frame admission failed) and sticky overflow/skew flags.
+    struct Diagnostics {
+        std::uint32_t frameDropCount = 0U;
+        bool fftFifoOverflow = false;
+        bool rfdcValidMismatch = false;
+        bool valid = false;
+    };
+    Diagnostics readDiagnostics() const noexcept;
+
     bool waitForActiveEpoch(std::uint16_t epoch,
                             int timeoutMs = 200) const noexcept;
 
@@ -91,6 +126,9 @@ public:
 private:
     bool writeRegister(std::uint32_t offset, std::uint32_t value) noexcept;
     bool writeFrameFields(const PlConfig& config) noexcept;
+    // Last-resort access path when /sys/class/uio has no usable entry for the
+    // PL register window: map /dev/mem at the BRAM controller's physical base.
+    bool openDevMemFallback();
 
     volatile std::uint32_t* memory_ = nullptr;
     std::size_t words_ = 0U;

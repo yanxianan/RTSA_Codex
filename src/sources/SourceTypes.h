@@ -72,6 +72,11 @@ struct SourceStatistics {
     std::uint64_t producedFrames = 0;
     std::uint64_t producedBytes = 0;
     std::uint64_t droppedFrames = 0;
+    // PL-side health counters. Only the DMA source fills these in; they let an
+    // operator tell "the formatter refused a frame" from "userspace was slow".
+    std::uint64_t plFrameDrops = 0;
+    bool plFftOverflow = false;
+    bool plRfdcMismatch = false;
     double actualFrameRate = 0.0;
     double bytesPerSecond = 0.0;
     double intervalFrameRate = 0.0;

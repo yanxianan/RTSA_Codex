@@ -1,11 +1,16 @@
 #include "core/FrequencyMapper.h"
+#include "core/FrameDumpReader.h"
 #include "core/SpectrumPipeline.h"
+#include "rtsa_dma_uapi.h"
 #include "sources/DmaSpectrumSource.h"
+#include "sources/ReplaySpectrumSource.h"
 #include "sources/SimulatedSpectrumSource.h"
 #include "sources/SpectrumSourceFactory.h"
 
 #include <QtTest>
+#include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 
 #include <algorithm>
 #include <atomic>
@@ -15,6 +20,74 @@
 #include <thread>
 
 namespace rtsa {
+namespace {
+
+// Build one V1 frame with a flat -100 dBFS payload. Only the fields the replay
+// path reads need to be meaningful.
+std::vector<std::uint8_t> buildTestFrame(const std::uint64_t sequence,
+                                         const std::uint32_t binCount,
+                                         const std::uint16_t epoch = 1U)
+{
+    const std::size_t frameBytes = kSpectrumFrameHeaderBytes + binCount * 2U;
+    std::vector<std::uint8_t> frame(frameBytes, 0U);
+
+    const auto put16 = [&frame](const std::size_t offset, const std::uint16_t value) {
+        frame[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+        frame[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+    };
+    const auto put32 = [&frame](const std::size_t offset, const std::uint32_t value) {
+        for (unsigned index = 0U; index < 4U; ++index) {
+            frame[offset + index] =
+                static_cast<std::uint8_t>((value >> (index * 8U)) & 0xFFU);
+        }
+    };
+    const auto put64 = [&frame](const std::size_t offset, const std::uint64_t value) {
+        for (unsigned index = 0U; index < 8U; ++index) {
+            frame[offset + index] =
+                static_cast<std::uint8_t>((value >> (index * 8U)) & 0xFFU);
+        }
+    };
+
+    put32(0x00U, kSpectrumFrameMagic);
+    put16(0x04U, kSpectrumFrameVersion);
+    put16(0x06U, kSpectrumFrameHeaderBytes);
+    put32(0x08U, static_cast<std::uint32_t>(frameBytes));
+    put64(0x10U, sequence);
+    put64(0x18U, sequence * 3200U);
+    put64(0x20U, 1000000000ULL);
+    put64(0x28U, 9765625ULL);
+    put32(0x30U, binCount);
+    frame[0x34U] = 1U;
+    put16(0x35U, 80U);
+    frame[0x37U] = 4U;
+    put32(0x38U, static_cast<std::uint32_t>(static_cast<std::int32_t>(-12451840)));
+    put16(0x3EU, epoch);
+
+    const auto raw = static_cast<std::uint16_t>(static_cast<std::int16_t>(-10000));
+    for (std::uint32_t bin = 0U; bin < binCount; ++bin) {
+        frame[kSpectrumFrameHeaderBytes + bin * 2U] =
+            static_cast<std::uint8_t>(raw & 0xFFU);
+        frame[kSpectrumFrameHeaderBytes + bin * 2U + 1U] =
+            static_cast<std::uint8_t>(raw >> 8U);
+    }
+    return frame;
+}
+
+QString writeTempDump(const std::vector<std::uint8_t>& bytes, const QString& name)
+{
+    const QString path = QDir(QDir::tempPath())
+        .filePath(QStringLiteral("rtsa_replay_") + name);
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        return {};
+    }
+    file.write(reinterpret_cast<const char*>(bytes.data()),
+               static_cast<qint64>(bytes.size()));
+    file.close();
+    return path;
+}
+
+} // namespace
 
 class SimulatedSourceTests final : public QObject {
     Q_OBJECT
@@ -43,6 +116,9 @@ private slots:
     void equalTonesCombineInLinearPower();
     void pingPongSweepMovesInBothDirections();
     void intervalRatesResetWhenNotRunning();
+    void replaySourceEmitsFramesFromDump();
+    void replaySourceReportsUnreadableDump();
+    void frameDumpReaderDetectsSlotLayout();
 };
 
 void SimulatedSourceTests::beginsInitializedAndTransitionsThroughLifecycle()
@@ -728,6 +804,89 @@ void SimulatedSourceTests::intervalRatesResetWhenNotRunning()
     const double stoppedUptime = stopped.uptimeSeconds;
     QTest::qWait(20);
     QCOMPARE(source.statistics().uptimeSeconds, stoppedUptime);
+}
+
+void SimulatedSourceTests::replaySourceEmitsFramesFromDump()
+{
+    std::vector<std::uint8_t> dump;
+    for (std::uint64_t sequence = 1U; sequence <= 3U; ++sequence) {
+        const auto frame = buildTestFrame(sequence, 1024U);
+        dump.insert(dump.end(), frame.begin(), frame.end());
+    }
+    const QString path = writeTempDump(dump, QStringLiteral("stream.bin"));
+    QVERIFY(!path.isEmpty());
+
+    ReplaySpectrumSource source;
+    source.setSourcePath(path);
+    source.setPlaybackRate(0.0); // unthrottled
+    source.setLooping(false);
+
+    std::mutex frameMutex;
+    std::vector<SpectrumFramePtr> received;
+    source.setFrameSink([&frameMutex, &received](const SpectrumFramePtr& frame) {
+        std::lock_guard<std::mutex> lock(frameMutex);
+        received.push_back(frame);
+        return true;
+    });
+
+    QVERIFY(source.start());
+    QTRY_VERIFY_WITH_TIMEOUT(source.state() == SourceState::Stopped, 5000);
+
+    std::vector<SpectrumFramePtr> frames;
+    {
+        std::lock_guard<std::mutex> lock(frameMutex);
+        frames = received;
+    }
+    QCOMPARE(frames.size(), std::size_t(3));
+    QCOMPARE(source.statistics().producedFrames, std::uint64_t(3));
+    for (const auto& frame : frames) {
+        QVERIFY(frame);
+        QCOMPARE(frame->metadata.binCount, 1024U);
+        QCOMPARE(frame->metadata.spanHz, 9.765625e6);
+        QCOMPARE(frame->metadata.centerFrequencyHz, 1.0e9);
+        QCOMPARE(frame->metadata.calibrationOffsetDb, -190.0);
+        QVERIFY(frame->usesLogBins());
+        QCOMPARE(frame->logBins.size(), std::size_t(1024));
+        // -10000 raw = -100 dBFS, plus the -190 dB calibration offset.
+        QCOMPARE(frame->binDb(0), -290.0F);
+    }
+    QFile::remove(path);
+}
+
+void SimulatedSourceTests::replaySourceReportsUnreadableDump()
+{
+    ReplaySpectrumSource source;
+    source.setSourcePath(QDir(QDir::tempPath())
+                             .filePath(QStringLiteral("rtsa_replay_missing.bin")));
+    QSignalSpy errorSpy(&source, &ISpectrumSource::errorOccurred);
+
+    QVERIFY(source.start());
+    QTRY_VERIFY_WITH_TIMEOUT(source.state() == SourceState::Error, 3000);
+    QVERIFY(errorSpy.count() >= 1);
+}
+
+void SimulatedSourceTests::frameDumpReaderDetectsSlotLayout()
+{
+    std::vector<std::uint8_t> dump;
+    for (std::uint64_t sequence = 1U; sequence <= 2U; ++sequence) {
+        auto frame = buildTestFrame(sequence, 1024U);
+        frame.resize(static_cast<std::size_t>(RTSA_SLOT_SIZE), 0U);
+        dump.insert(dump.end(), frame.begin(), frame.end());
+    }
+
+    FrameDumpReader reader;
+    QVERIFY(reader.openBuffer(std::move(dump)));
+    QVERIFY(reader.layout() == FrameDumpLayout::SlotDump);
+    QCOMPARE(reader.slotCount(), std::size_t(2));
+
+    FrameDumpEntry entry;
+    QVERIFY(reader.next(entry));
+    QVERIFY(entry.frame);
+    QCOMPARE(entry.header.sequence, std::uint64_t(1));
+    QVERIFY(reader.next(entry));
+    QVERIFY(entry.frame);
+    QCOMPARE(entry.fileOffset, static_cast<std::size_t>(RTSA_SLOT_SIZE));
+    QVERIFY(!reader.next(entry));
 }
 
 } // namespace rtsa

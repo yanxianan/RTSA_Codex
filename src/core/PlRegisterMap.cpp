@@ -21,6 +21,12 @@ namespace {
 constexpr std::size_t kRegisterWindowBytes = 8192U;
 constexpr double kPhaseAccumulatorModulus = 4294967296.0;
 
+// Physical base of the PL register window (axi_bram_ctrl_0 = 0xA0000000 on the
+// ZU47DR design).  Only used when no usable UIO device is present: some
+// PetaLinux images ship a uio_pdrv_genirq that never matches the "generic-uio"
+// compatible string, so /sys/class/uio has no entry for the BRAM controller.
+constexpr std::uint64_t kPlRegisterBasePhys = 0xA0000000ULL;
+
 bool rangeAllowed(const std::uint32_t offset) noexcept
 {
     return (offset % 4U) == 0U
@@ -65,9 +71,65 @@ double plDecimatedSampleRateHz(const std::uint16_t cicRate,
     return kPlAdcSampleRateHz / (rate * halfbandDecimation);
 }
 
+bool matchesCalibrationProfile(const PlConfig& config) noexcept
+{
+    return normalizeCicRate(config.cicRate)
+               == normalizeCicRate(kPlCalibrationProfile.cicRate)
+        && std::min<std::uint8_t>(config.hbLevel, 6U)
+               == std::min<std::uint8_t>(kPlCalibrationProfile.hbLevel, 6U)
+        && config.cicTrunc == kPlCalibrationProfile.cicTrunc;
+}
+
+double digitalGainDeltaDb(const PlConfig& config) noexcept
+{
+    // The CIC bypass path replaces the CIC with a fixed 16-bit shift, so the
+    // two configurations are not comparable on a dB scale.
+    if (config.cicRate <= 1U || kPlCalibrationProfile.cicRate <= 1U) {
+        return 0.0;
+    }
+    const double rate = static_cast<double>(normalizeCicRate(config.cicRate));
+    const double referenceRate =
+        static_cast<double>(normalizeCicRate(kPlCalibrationProfile.cicRate));
+    // Five CIC stages at unity differential delay: gain = R^5.
+    const double cicDb = 100.0 * std::log10(rate / referenceRate);
+    // Each truncation bit removes 6.0206 dB from the datapath.
+    const double truncDb = -6.0205999132796240
+        * (static_cast<double>(config.cicTrunc)
+           - static_cast<double>(kPlCalibrationProfile.cicTrunc));
+    return cicDb + truncDb;
+}
+
 PlRegisterMap::~PlRegisterMap()
 {
     close();
+}
+
+bool PlRegisterMap::openDevMemFallback()
+{
+#ifdef __linux__
+    const int fd = ::open("/dev/mem", O_RDWR | O_SYNC);
+    if (fd < 0) {
+        return false;
+    }
+
+    void* mapping = ::mmap(nullptr, kRegisterWindowBytes,
+                           PROT_READ | PROT_WRITE, MAP_SHARED, fd,
+                           static_cast<off_t>(kPlRegisterBasePhys));
+    if (mapping == MAP_FAILED) {
+        ::close(fd);
+        return false;
+    }
+
+    fd_ = fd;
+    memory_ = static_cast<volatile std::uint32_t*>(mapping);
+    mappedBytes_ = kRegisterWindowBytes;
+    words_ = mappedBytes_ / sizeof(std::uint32_t);
+    ownsMemory_ = true;
+    devicePath_ = "/dev/mem @ 0xA0000000";
+    return true;
+#else
+    return false;
+#endif
 }
 
 bool PlRegisterMap::open(const std::string& name)
@@ -76,19 +138,33 @@ bool PlRegisterMap::open(const std::string& name)
 #ifdef __linux__
     namespace fs = std::filesystem;
     std::string uioPath;
+    std::string uioFallbackPath;
     std::error_code error;
     for (const auto& entry : fs::directory_iterator("/sys/class/uio", error)) {
         const std::string candidate = entry.path().string();
         std::ifstream nameFile(candidate + "/name");
         std::string candidateName;
-        if (nameFile && std::getline(nameFile, candidateName)
-            && candidateName == name) {
+        if (!nameFile || !std::getline(nameFile, candidateName)) {
+            continue;
+        }
+        if (candidateName == name) {
             uioPath = candidate;
             break;
         }
+        // mainline uio_pdrv_genirq ignores the "uio-name" DT property and
+        // reports the node name instead (e.g. "axi_bram_ctrl").  Accept that
+        // form too, so an image that does bind the node still works.
+        if (uioFallbackPath.empty()
+            && candidateName.find("bram") != std::string::npos) {
+            uioFallbackPath = candidate;
+        }
+    }
+    if (uioPath.empty()) {
+        uioPath = uioFallbackPath;
     }
     if (error || uioPath.empty()) {
-        return false;
+        // No UIO entry at all: talk to the PL window through /dev/mem.
+        return openDevMemFallback();
     }
 
     const std::string device = "/dev/" + fs::path(uioPath).filename().string();
@@ -346,6 +422,22 @@ bool PlRegisterMap::readActiveEpoch(std::uint16_t& epoch) const noexcept
     }
     epoch = static_cast<std::uint16_t>(value & 0xFFFFU);
     return true;
+}
+
+PlRegisterMap::Diagnostics PlRegisterMap::readDiagnostics() const noexcept
+{
+    Diagnostics diagnostics;
+    std::uint32_t drops = 0U;
+    std::uint32_t status = 0U;
+    if (!readRegister(kPlRegFrameDropCount, drops)
+        || !readRegister(kPlRegDataPathStatus, status)) {
+        return diagnostics;
+    }
+    diagnostics.frameDropCount = drops;
+    diagnostics.fftFifoOverflow = (status & 0x1U) != 0U;
+    diagnostics.rfdcValidMismatch = (status & 0x2U) != 0U;
+    diagnostics.valid = true;
+    return diagnostics;
 }
 
 bool PlRegisterMap::waitForActiveEpoch(const std::uint16_t epoch,
