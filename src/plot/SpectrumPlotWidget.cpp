@@ -551,7 +551,7 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
         directPaintCount_.fetch_add(1U, std::memory_order_relaxed);
         if (frame_) {
             paintedPublicationSequence = frame_->metadata.publicationSequence;
-            paintedTimestampNs = frame_->metadata.timestampNs;
+            paintedTimestampNs = frame_->metadata.latencyReferenceNs();
         }
     } else {
         {
@@ -577,7 +577,7 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
             directRender = true;
             if (frame_) {
                 paintedPublicationSequence = frame_->metadata.publicationSequence;
-                paintedTimestampNs = frame_->metadata.timestampNs;
+                paintedTimestampNs = frame_->metadata.latencyReferenceNs();
             }
         } else {
             offscreenPaintCount_.fetch_add(1U, std::memory_order_relaxed);
@@ -653,7 +653,7 @@ void SpectrumPlotWidget::workerLoop()
                           localStaticLayerGeneration);
                 frontPublicationSequence_ =
                     ctx.frame->metadata.publicationSequence;
-                frontTimestampNs_ = ctx.frame->metadata.timestampNs;
+                frontTimestampNs_ = ctx.frame->metadata.latencyReferenceNs();
                 hasFrontImage_ = true;
             }
 

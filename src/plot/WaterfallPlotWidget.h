@@ -85,6 +85,10 @@ private:
     int headRow_ = 0;
     int rowCount_ = 0;
     std::uint64_t totalFramesAdded_ = 0;
+    // 自上次重绘以来累积的"行"数。historyDepth_ 行要铺满 plotRect_.height()
+    // 个像素，所以一帧往往不足一个像素；攒够一个像素再重绘，否则每帧都做一次
+    // 全图缩放（板上实测 20~30 ms，会把 60 FPS 的界面拖到 20 FPS）。
+    double pendingScrollRows_ = 0.0;
     float referenceLevel_ = 0.0F;
     float bottomLevel_ = -140.0F;
     double staticCenterFrequencyHz_ = 1.0e9;

@@ -49,6 +49,18 @@ struct SpectrumMetadata {
     bool fftShift = false;
     std::uint32_t flags = 0;
     std::uint32_t configurationEpoch = 0;
+
+    // 计算"帧到屏幕"延时用的时间基准，必须和 std::chrono::steady_clock 同源。
+    //
+    // DMA 帧的 timestampNs 来自 PL 的自由计数（自加载 bitstream 起算，按
+    // 3.2 ns/tick 换算），而 completionTimestampNs 是驱动在 DMA 完成中断里取
+    // 的 ktime（CLOCK_MONOTONIC）。两者直接相减会得到一个恒定假差值 —— 板上
+    // 实测 P95 显示 198 s，实际就是"开机到加载 bitstream"的间隔。
+    // 模拟/回放源没有完成时间戳时回退到 timestampNs。
+    std::uint64_t latencyReferenceNs() const noexcept
+    {
+        return completionTimestampNs != 0U ? completionTimestampNs : timestampNs;
+    }
 };
 
 struct SpectrumFrame {

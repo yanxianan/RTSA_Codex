@@ -105,6 +105,7 @@ void WaterfallPlotWidget::updatePlotGeometry()
     const QRect nextPlotRect = calculatePlotRect();
     if (plotRect_ != nextPlotRect) {
         plotRect_ = nextPlotRect;
+        pendingScrollRows_ = 0.0;
         invalidateStaticLayer();
     }
     if (staticLayer_.size() != size()) {
@@ -267,10 +268,23 @@ void WaterfallPlotWidget::addFrame(ConstSpectrumFramePtr frame)
         static_cast<double>(ingestTimer_.nsecsElapsed()) / 1.0e6;
     ingestTiming_.add(lastIngestMilliseconds_);
     if (axesChanged) {
+        pendingScrollRows_ = 0.0;
         update();
-    } else {
-        update(plotRect_);
+        return;
     }
+
+    // 一个像素行对应 historyDepth_ / height 帧。默认 2048 行铺进约 480 像素，
+    // 即约 4.3 帧才移动一个像素；每帧都重绘等于把同一个像素重复缩放 4 次。
+    // 攒够一个像素再重绘，视觉上没有区别，但把绘制次数降到约 1/4。
+    const double rowsPerPixel = plotRect_.height() > 0
+        ? static_cast<double>(historyDepth_) / static_cast<double>(plotRect_.height())
+        : 1.0;
+    pendingScrollRows_ += 1.0;
+    if (rowsPerPixel > 1.0 && pendingScrollRows_ < rowsPerPixel) {
+        return;
+    }
+    pendingScrollRows_ = 0.0;
+    update(plotRect_);
 }
 
 void WaterfallPlotWidget::resizeEvent(QResizeEvent* event)
