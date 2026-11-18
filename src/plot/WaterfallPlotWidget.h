@@ -85,10 +85,18 @@ private:
     int headRow_ = 0;
     int rowCount_ = 0;
     std::uint64_t totalFramesAdded_ = 0;
-    // 自上次重绘以来累积的"行"数。historyDepth_ 行要铺满 plotRect_.height()
-    // 个像素，所以一帧往往不足一个像素；攒够一个像素再重绘，否则每帧都做一次
-    // 全图缩放（板上实测 20~30 ms，会把 60 FPS 的界面拖到 20 FPS）。
-    double pendingScrollRows_ = 0.0;
+    // --- 显示缓存 -----------------------------------------------------------
+    // bufferImage_ 是 2048 行的历史（Indexed8）；每帧把它整体缩放画到控件上
+    // 在 A55 上要 20~35 ms（Qt 对索引色的缩放是逐像素查表），足以把 60 FPS
+    // 的界面拖到 30 FPS。这里额外维护一张"控件分辨率"的 RGB16 缓存：
+    // 每落一个像素行只做一次 memmove + 写一行像素，paint 时 1:1 贴图。
+    QImage displayImage_;
+    int displayFilledRows_ = 0;
+    double pendingRows_ = 0.0;          // 已累积、尚未落成像素行的历史行数
+    std::vector<float> pendingPeakDb_;  // 这些行的逐列峰值（保持窄带信号可见）
+    bool pendingPeakValid_ = false;
+    void rebuildDisplayImage();
+    void flushDisplayRow();
     float referenceLevel_ = 0.0F;
     float bottomLevel_ = -140.0F;
     double staticCenterFrequencyHz_ = 1.0e9;

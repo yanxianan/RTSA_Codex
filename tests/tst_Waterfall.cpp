@@ -24,6 +24,7 @@ private slots:
     void waterfallAlwaysPlacesNewestFrameAtTop();
     void historyIsPreservedAcrossParameterChangesAndResize();
     void fullScreenResizeResamplesHistoryWithoutDisplacementOrBlackVoid();
+    void waterfallPeakHoldKeepsNarrowSignalsVisible();
 };
 
 void WaterfallTests::colormapTableGeneratesValidEntries()
@@ -174,6 +175,57 @@ void WaterfallTests::waterfallDiagnosticsRecordIngestAndPaint()
     widget.resetRenderDiagnostics();
     QCOMPARE(widget.renderDiagnostics().ingest.lastMs, 0.0);
     QCOMPARE(widget.renderDiagnostics().paint.lastMs, 0.0);
+}
+
+// 2048 行历史铺进约 230 像素时，一帧只占 1/9 个像素行。实现里会把这几帧
+// 按列取峰值再落图，否则窄带信号会在两个像素行之间被丢掉。
+void WaterfallTests::waterfallPeakHoldKeepsNarrowSignalsVisible()
+{
+    WaterfallPlotWidget widget;
+    widget.resize(600, 300);
+    widget.setHistoryDepth(2048);
+    widget.setAmplitudeScale(0.0F, -100.0F);
+
+    auto noiseFrame = std::make_shared<SpectrumFrame>();
+    noiseFrame->metadata.binCount = 512;
+    noiseFrame->metadata.centerFrequencyHz = 1.0e9;
+    noiseFrame->metadata.spanHz = 100.0e6;
+    noiseFrame->bins.assign(512, -100.0F);
+
+    for (int i = 0; i < 20; ++i) {
+        noiseFrame->metadata.sequence = static_cast<std::uint64_t>(i + 1);
+        widget.addFrame(noiseFrame);
+    }
+
+    // 单帧窄带尖峰，落在两个像素行之间
+    auto peakFrame = std::make_shared<SpectrumFrame>(*noiseFrame);
+    peakFrame->metadata.sequence = 21;
+    peakFrame->bins[50] = 0.0F;
+    widget.addFrame(peakFrame);
+
+    for (int i = 0; i < 12; ++i) {
+        noiseFrame->metadata.sequence = static_cast<std::uint64_t>(22 + i);
+        widget.addFrame(noiseFrame);
+    }
+
+    QImage img(widget.size(), QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::black);
+    QPainter p(&img);
+    widget.render(&p);
+    p.end();
+
+    const QRect rect = widget.plotRect();
+    QVERIFY(rect.isValid());
+    const int peakX = rect.left()
+        + static_cast<int>(std::round(rect.width() * (50.0 / 512.0)));
+    int brightRows = 0;
+    for (int y = rect.top(); y < rect.top() + 6 && y <= rect.bottom(); ++y) {
+        if (img.pixelColor(peakX, y).red() > 200) {
+            ++brightRows;
+        }
+    }
+    QVERIFY2(brightRows > 0,
+             "narrow signal was lost between pixel rows (peak-hold broken)");
 }
 
 void WaterfallTests::waterfallAlwaysPlacesNewestFrameAtTop()

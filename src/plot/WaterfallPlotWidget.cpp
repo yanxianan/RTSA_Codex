@@ -68,6 +68,8 @@ void WaterfallPlotWidget::setColormap(const ColormapPreset preset)
     if (!bufferImage_.isNull()) {
         bufferImage_.setColorTable(colorTable_);
     }
+    displayImage_ = QImage();   // 用新调色板重建显示缓存
+    pendingPeakValid_ = false;
     rebuildColorBarImage();
     invalidateStaticLayer();
     update();
@@ -100,12 +102,27 @@ QRect WaterfallPlotWidget::calculatePlotRect() const
     return rect().adjusted(kLeftMargin, kTopMargin, -kRightMargin, -kBottomMargin);
 }
 
+namespace {
+
+// QRgb -> RGB565，用于控件分辨率的显示缓存。
+inline quint16 toRgb565(const QRgb color)
+{
+    return static_cast<quint16>(((qRed(color) >> 3) << 11)
+                                | ((qGreen(color) >> 2) << 5)
+                                | (qBlue(color) >> 3));
+}
+
+} // namespace
+
 void WaterfallPlotWidget::updatePlotGeometry()
 {
     const QRect nextPlotRect = calculatePlotRect();
     if (plotRect_ != nextPlotRect) {
         plotRect_ = nextPlotRect;
-        pendingScrollRows_ = 0.0;
+        displayImage_ = QImage();   // 尺寸变了，缓存下次重绘时重建
+        displayFilledRows_ = 0;
+        pendingRows_ = 0.0;
+        pendingPeakValid_ = false;
         invalidateStaticLayer();
     }
     if (staticLayer_.size() != size()) {
@@ -207,6 +224,10 @@ void WaterfallPlotWidget::resizeImageBuffer(const int width, const int height)
     bufferWidth_ = newWidth;
     historyDepth_ = newHeight;
     bufferImage_ = std::move(newImage);
+    displayImage_ = QImage();      // 历史被重排/缩放，显示缓存必须重建
+    displayFilledRows_ = 0;
+    pendingRows_ = 0.0;
+    pendingPeakValid_ = false;
 }
 
 void WaterfallPlotWidget::addFrame(ConstSpectrumFramePtr frame)
@@ -267,24 +288,129 @@ void WaterfallPlotWidget::addFrame(ConstSpectrumFramePtr frame)
     lastIngestMilliseconds_ =
         static_cast<double>(ingestTimer_.nsecsElapsed()) / 1.0e6;
     ingestTiming_.add(lastIngestMilliseconds_);
+
     if (axesChanged) {
-        pendingScrollRows_ = 0.0;
+        displayImage_ = QImage();
+        displayFilledRows_ = 0;
+        pendingRows_ = 0.0;
+        pendingPeakValid_ = false;
         update();
         return;
     }
 
-    // 一个像素行对应 historyDepth_ / height 帧。默认 2048 行铺进约 480 像素，
-    // 即约 4.3 帧才移动一个像素；每帧都重绘等于把同一个像素重复缩放 4 次。
-    // 攒够一个像素再重绘，视觉上没有区别，但把绘制次数降到约 1/4。
+    // 逐列取这一帧与"尚未落图的那几帧"的最大值。historyDepth_ 行铺满
+    // plotRect_.height() 像素，一帧往往不足一个像素；直接丢弃会让窄带信号
+    // 在两个像素行之间闪掉，所以按峰值保持。
+    if (pendingPeakDb_.size() != static_cast<std::size_t>(bufferWidth_)) {
+        pendingPeakDb_.assign(static_cast<std::size_t>(bufferWidth_), -1000.0F);
+        pendingPeakValid_ = false;
+    }
+    if (!pendingPeakValid_) {
+        std::copy(columnMaxAmplitudes_.begin(), columnMaxAmplitudes_.end(),
+                  pendingPeakDb_.begin());
+        pendingPeakValid_ = true;
+    } else {
+        for (int col = 0; col < bufferWidth_; ++col) {
+            pendingPeakDb_[col] = std::max(pendingPeakDb_[col], columnMaxAmplitudes_[col]);
+        }
+    }
+
     const double rowsPerPixel = plotRect_.height() > 0
         ? static_cast<double>(historyDepth_) / static_cast<double>(plotRect_.height())
         : 1.0;
-    pendingScrollRows_ += 1.0;
-    if (rowsPerPixel > 1.0 && pendingScrollRows_ < rowsPerPixel) {
+    pendingRows_ += 1.0;
+    if (pendingRows_ < rowsPerPixel) {
+        return;   // 还不足一个像素行，不重绘
+    }
+    pendingRows_ -= rowsPerPixel;
+    flushDisplayRow();
+    update(plotRect_);
+}
+
+void WaterfallPlotWidget::rebuildDisplayImage()
+{
+    const int width = plotRect_.width();
+    const int height = plotRect_.height();
+    displayFilledRows_ = 0;
+    pendingRows_ = 0.0;
+    pendingPeakValid_ = false;
+
+    if (width <= 0 || height <= 0) {
+        displayImage_ = QImage();
         return;
     }
-    pendingScrollRows_ = 0.0;
-    update(plotRect_);
+
+    displayImage_ = QImage(width, height, QImage::Format_RGB16);
+    displayImage_.fill(colorTable_.isEmpty() ? quint16(0) : toRgb565(colorTable_.at(0)));
+
+    if (rowCount_ <= 0 || bufferImage_.isNull() || colorTable_.isEmpty()) {
+        return;
+    }
+
+    // 只在尺寸/调色板变化时走这条整图缩放的慢路径。
+    const int filledHeight = std::max(
+        1, static_cast<int>(std::round(height * static_cast<double>(rowCount_)
+                                       / static_cast<double>(historyDepth_))));
+    QPainter painter(&displayImage_);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    if (rowCount_ < historyDepth_) {
+        painter.drawImage(QRect(0, 0, width, filledHeight), bufferImage_,
+                          QRect(0, headRow_, bufferWidth_, rowCount_));
+    } else {
+        const int newerRows = historyDepth_ - headRow_;
+        const int newerPixels = static_cast<int>(std::round(
+            height * static_cast<double>(newerRows) / static_cast<double>(historyDepth_)));
+        painter.drawImage(QRect(0, 0, width, newerPixels), bufferImage_,
+                          QRect(0, headRow_, bufferWidth_, newerRows));
+        if (headRow_ > 0) {
+            painter.drawImage(QRect(0, newerPixels, width, height - newerPixels),
+                              bufferImage_, QRect(0, 0, bufferWidth_, headRow_));
+        }
+    }
+    painter.end();
+    displayFilledRows_ = std::min(height, filledHeight);
+}
+
+void WaterfallPlotWidget::flushDisplayRow()
+{
+    if (displayImage_.isNull() || displayImage_.size() != plotRect_.size()) {
+        rebuildDisplayImage();
+        return;
+    }
+    if (colorTable_.isEmpty()) {
+        return;
+    }
+
+    const int height = displayImage_.height();
+    const int width = displayImage_.width();
+    const int stride = displayImage_.bytesPerLine();
+    uchar* base = displayImage_.bits();
+
+    if (displayFilledRows_ < height) {
+        // 还没填满：已填部分整体下移一行（不滚动整张图，避免把空白行也带走）
+        if (displayFilledRows_ > 0) {
+            std::memmove(base + stride, base,
+                         static_cast<std::size_t>(stride) * static_cast<std::size_t>(displayFilledRows_));
+        }
+        ++displayFilledRows_;
+    } else {
+        // 已填满：整图下移一行，最后一行丢弃
+        std::memmove(base + stride, base,
+                     static_cast<std::size_t>(stride) * static_cast<std::size_t>(height - 1));
+    }
+
+    auto* line = reinterpret_cast<quint16*>(base);
+    for (int col = 0; col < width; ++col) {
+        const float db = (pendingPeakValid_
+                          && col < static_cast<int>(pendingPeakDb_.size()))
+            ? pendingPeakDb_[static_cast<std::size_t>(col)]
+            : bottomLevel_;
+        const int index = Colormap::mapToColorIndex(db, referenceLevel_, bottomLevel_);
+        const int clamped =
+            std::clamp(index, 0, static_cast<int>(colorTable_.size()) - 1);
+        line[col] = toRgb565(colorTable_.at(clamped));
+    }
+    pendingPeakValid_ = false;
 }
 
 void WaterfallPlotWidget::resizeEvent(QResizeEvent* event)
@@ -443,7 +569,13 @@ void WaterfallPlotWidget::drawColorBar(QPainter& painter)
 void WaterfallPlotWidget::drawWaterfallImage(QPainter& painter,
                                              const QRect& dirtyRect)
 {
-    if (plotRect_.width() <= 0 || plotRect_.height() <= 0 || rowCount_ == 0 || bufferImage_.isNull()) {
+    if (plotRect_.width() <= 0 || plotRect_.height() <= 0) {
+        return;
+    }
+    if (displayImage_.isNull() || displayImage_.size() != plotRect_.size()) {
+        rebuildDisplayImage();
+    }
+    if (displayImage_.isNull()) {
         return;
     }
     const QRect paintRect = plotRect_.intersected(dirtyRect);
@@ -451,39 +583,9 @@ void WaterfallPlotWidget::drawWaterfallImage(QPainter& painter,
         return;
     }
 
-    painter.save();
-    painter.setClipRect(paintRect, Qt::IntersectClip);
-
-    if (rowCount_ < historyDepth_) {
-        // Partially filled ring buffer: valid rowCount_ rows starting at headRow_ to historyDepth_ - 1
-        const int sourceY = headRow_;
-        const int sourceH = rowCount_;
-        const int targetH = static_cast<int>(std::round(plotRect_.height() * (static_cast<double>(rowCount_) / historyDepth_)));
-
-        const QRect sourceRect(0, sourceY, bufferWidth_, sourceH);
-        const QRect targetRect(plotRect_.left(), plotRect_.top(), plotRect_.width(), targetH);
-        painter.drawImage(targetRect, bufferImage_, sourceRect);
-    } else {
-        // Full ring buffer: split into two slices
-        // Slice 1 (Top / Recent): [headRow_, historyDepth_)
-        const int h1Rows = historyDepth_ - headRow_;
-        const int h1Pixels = static_cast<int>(std::round(plotRect_.height() * (static_cast<double>(h1Rows) / historyDepth_)));
-        const QRect source1(0, headRow_, bufferWidth_, h1Rows);
-        const QRect target1(plotRect_.left(), plotRect_.top(), plotRect_.width(), h1Pixels);
-
-        // Slice 2 (Bottom / Older): [0, headRow_)
-        const int h2Rows = headRow_;
-        const int h2Pixels = plotRect_.height() - h1Pixels;
-        const QRect source2(0, 0, bufferWidth_, h2Rows);
-        const QRect target2(plotRect_.left(), plotRect_.top() + h1Pixels, plotRect_.width(), h2Pixels);
-
-        painter.drawImage(target1, bufferImage_, source1);
-        if (h2Rows > 0 && h2Pixels > 0) {
-            painter.drawImage(target2, bufferImage_, source2);
-        }
-    }
-
-    painter.restore();
+    // 1:1 贴图（缓存已是控件分辨率），不再做整图缩放。
+    painter.drawImage(paintRect.topLeft(), displayImage_, 
+                      QRect(paintRect.topLeft() - plotRect_.topLeft(), paintRect.size()));
 }
 
 void WaterfallPlotWidget::drawAxisText(QPainter& painter)
