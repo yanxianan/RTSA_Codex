@@ -30,3 +30,6 @@ DMA_2026_1012/vivado*.jou
 
 # CTest output
 Testing/
+
+# Local agent workspace data (session memory, not part of the product)
+.workbuddy/
