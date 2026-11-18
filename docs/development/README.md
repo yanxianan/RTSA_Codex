@@ -7,7 +7,11 @@
 ## 快速入口
 
 - [P2 板端联调清单](P2_BOARD_BRINGUP.md)
+- [上板测试流程](上板测试流程.md)
 - [DMA 驱动解析与板端部署](DMA驱动解析.md)
+- [DMA 驱动修复与验证（2026-11-18）](DMA驱动修复与验证_20261118.md)
+- [PL 帧边界与配置提交仿真验证](PL帧边界仿真验证.md)
+- [帧诊断工具（离线分析 dump）](帧诊断工具.md)
 - [2026-11-16 软件问题修复记录](2026-11-16_软件问题修复记录.md)
 - [2026-11-08 板端联调交接记录](2026-11-08_板端联调交接记录.md)
 - [项目实现与验证报告](项目实现与验证报告.md)
@@ -46,7 +50,7 @@ for f in /sys/class/uio/uio*/name; do echo "$f: $(cat "$f")"; done
 
 ## 当前验证基线
 
-- C++/Qt：20/20 CTest。
+- C++/Qt：21/21 CTest。
 - PL 控制链：`tb_reg_config`、`tb_config_latch`、`tb_config_pipeline`。
 - 宽带：`tb_dec_bypass`、`tb_wideband_fft_smoke`。
 - 时序：`WNS=+0.287 ns`，`WHS=+0.010 ns`。

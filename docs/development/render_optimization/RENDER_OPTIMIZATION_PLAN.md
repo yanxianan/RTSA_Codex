@@ -137,7 +137,7 @@ painter.drawImage(dirty.topLeft(), frontImage_, dirty)
 | 曲线设置 | 固定颜色、线宽和网格开关 |
 | 运行时长 | 先做短测，再进行独立的长稳测试 |
 
-当前 CTest 注册了 15 项测试，其中包含 `rtsa_waterfall_tests`。仓库中的历史 `14/14` 记录对应旧测试集，不能当作当前 15 项测试的结果。本文档整理过程中没有重新构建或运行 CTest。
+当前 CTest 注册了 21 项测试，其中包含 `rtsa_waterfall_tests` 与 `rtsa_frame_codec_tests`。仓库中的历史 `14/14` 记录对应旧测试集，不能当作当前 21 项测试的结果。2026-11-04 在同一构建中完成当时 20 项的全部通过；本文档讨论的候选优化本身没有重新构建或运行 CTest。
 
 ## 5. 候选优化方案
 

@@ -192,20 +192,25 @@ dBFS  = value × 0.01
 
 > **0 dBFS = ADC 输入端满量程正弦波，经过当前窗函数和 FFT scaling 归一化后，在对应 bin 上得到的幅度。**
 
+分工（2026-11-17 修订，与实现一致）：
+
 PL 负责：
 
-1. 补偿 FFT scaling schedule；
-2. 补偿窗函数相干增益；
-3. 输出以 dBFS 为单位的对数幅度。
+1. 输出 `10log10(re² + im²)` 原始值，**不做** FFT 点数与窗相干增益归一化
+   （`xfft_0` 使用固定的 scaling schedule，`window_rom` 也不补相干增益）；
+2. 在帧头填写 `bin_count`、`window_type`、`span_hz`，供 PS 计算归一化。
 
 PS 负责：
 
-1. 加 `calibration_offset_db_q16_16` 得到 dBm；
-2. 如需要，再叠加频率相关校准表。
+1. 按 `bin_count` 与 `window_type` 计算几何归一化 `normalizationDb`；
+2. 叠加帧头 `calibration_offset_db_q16_16`；
+3. 如需要，再叠加频率相关校准表。
 
-> V1/P2 实现说明：当前 PL 输出原始 `10log10(power)`，PS 在 `binDb()` 中加帧头
-> `calibration_offset_db`（默认 -190 dB）得到 dBFS；这个偏移当前承担“满量程参考”
-> 的作用，不等同于 RF dBm 标定。后续绝对 dBm 标定应作为独立偏移/频率表叠加。
+> V1/P2 实现说明：`dBFS = raw × 0.01 + calibration_offset_db + normalization_db`。
+> `calibration_offset_db`（默认 -190 dB）承担“满量程参考”的作用，是估算值，
+> 不等同于 RF dBm 标定；`normalization_db` 消除点数与窗函数带来的固定偏差，
+> 参考配置（1024 点 + Blackman-Harris）下为 0。
+> 完整定义见 [幅度语义与标定规范](幅度语义与标定规范.md)。
 
 窗函数相干增益示例：
 
@@ -337,7 +342,7 @@ V1 使用复数 FFT，PS 用 `span_hz / bin_count` 计算 RBW。
 | 0x37 | 1 | `window_type` | uint8 | 窗函数枚举 |
 | 0x38 | 4 | `calibration_offset_db_q16_16` | int32 | 原始 log→dBFS 偏移；后续 RF 标定单独叠加 |
 | 0x3C | 1 | `data_format` | uint8 | 0=int16 log 0.01 dB |
-| 0x3D | 1 | `unit` | uint8 | 0=dBFS，1=dBm，2=dBc |
+| 0x3D | 1 | `unit` | uint8 | 0=dBFS（每 RBW 功率），1=dBm，2=dBc |
 | 0x3E | 2 | `config_epoch` | uint16 | 配置提交计数 |
 
 总计 64 B。
@@ -1540,7 +1545,7 @@ PS 端只做：
 - DMA 源启动前将当前配置写入 PL，PL 在帧边界锁存并写入帧头；
 - Renderer、Waterfall、Measurements、CSV 已改用 `binDb()` 统一访问；
 - 驱动 UAPI 增加 `RTSA_SLOT_SIZE=132 KiB`、`RTSA_IOC_SET_FRAME_SIZE`、`RTSA_IOC_GET_STATS`；
-- 当前 Windows Debug 构建 20/20 CTest 通过。
+- 当前 Windows Debug 构建 21/21 CTest 通过。
 
 P2 已落地的 UIO 配置路径：
 
@@ -1571,6 +1576,8 @@ P2 实际 PL 寄存器地址（与 `PlRegisterMap.h` 一致）：
 | 0x120 | commit（写 1 翻转提交） |
 | 0x130 | CONFIG_BUSY（只读，bit0） |
 | 0x134 | ACTIVE_EPOCH[15:0]（只读） |
+| 0x138 | PL_FRAME_DROPS[31:0]（只读，整帧准入失败的累计帧数） |
+| 0x13C | DATA_PATH_STATUS（只读，bit0=FFT FIFO 溢出，bit1=RFADC I/Q 错位，均粘滞） |
 
 `0x200..0x224` 的 DDS/CIC/HB/Max Hold 寄存器作为 staging；其中 `0x208 DDS_RESYNC` 和 `0x21C CIC_VALID` 已改为 PL 内部产生，PS 写入无效。`0x228..0x23C` 触发寄存器保持原有即时语义。
 

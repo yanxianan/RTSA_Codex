@@ -130,26 +130,75 @@ sudo chgrp <rtsa-group> /dev/rtsa_dma
 
 正式规则应由系统集成负责，并限制多进程同时访问。
 
-## 7. DMA 连通性工具
+## 7. PL 数据通路检查工具
 
-编译：
+`driver/DMA/dma_benchmark` 是一个不依赖 Qt 的独立工具，用来在**不启动上位机**的情况下确认 PL 是否在正常出数。它只读 `/dev/rtsa_dma`，逐帧校验 V1 帧头，并可选读取 PL 的丢帧寄存器。
 
-```sh
-aarch64-linux-gnu-gcc -O2 \
-  -I driver/DMA \
-  driver/DMA/dma_benchmark.c \
-  -o dma_benchmark
-```
+### 构建
 
-运行：
+交叉编译（Vitis 自带工具链，产出静态 ELF，可直接拷到板子）：
 
 ```sh
-./dma_benchmark 3000
+CC=/d/Xilinx/Vitis/2023.2/gnu/aarch64/nt/aarch64-linux/bin/aarch64-linux-gnu-gcc
+$CC -O2 -static -Wall -Wextra -o driver/DMA/dma_benchmark \
+    driver/DMA/dma_benchmark.c -lm
 ```
 
-参数为单次 `poll` 超时毫秒数，省略时默认 3000 ms。工具会打印帧率、数据量、峰值 bin 和序号缺口等信息。
+也可以在板上原生编译：`gcc -O2 -static -Wall -Wextra -o dma_benchmark dma_benchmark.c -lm`。
 
-工具仍按固定 1,024 点预览，并以收到的槽数量估算缺口。用于正式验收前，应让它读取协议中的 bin count，并分别统计 PL、驱动、用户态和显示层错误。
+### 用法
+
+```sh
+./dma_benchmark                 # 采 5 秒
+./dma_benchmark -t 30           # 采 30 秒，观察稳定性
+./dma_benchmark -n 500 -a       # 采 500 帧，并打印第一帧的 ASCII 频谱
+./dma_benchmark -d /tmp/f.bin -n 200   # dump 原始帧，带回 PC 用 rtsa_frame_tool 分析
+```
+
+| 选项 | 说明 |
+|---|---|
+| `-n, --frames N` | 收到 N 个有效帧后停止，`0` 表示不限 |
+| `-t, --seconds S` | 超时时间，默认 5 秒 |
+| `-s, --frame-size B` | 期望帧长，默认 2112 |
+| `-d, --dump FILE` | 每个出队槽写成一条记录：16 B 头（槽号、长度、状态、序号）+ 镜像内容；**无论帧是否合法都会写**，用于排查字节流错位 |
+| `-a, --ascii` | 打印第一帧的粗略频谱 |
+| `-q, --quiet` | 只输出最终汇总 |
+
+### 输出示例
+
+```text
+uapi version    : 3
+device          : /dev/rtsa_dma
+frame size      : 2112 B
+ring            : 128 slots x 132 KiB
+PL registers    : /dev/uio0 (drops=0, fifo_overflow=no)
+[   1.0s]   476.8 fps  valid 477  bad 0  zero 0
+
+--- summary ---
+frames          : 2384 total, 2384 valid, 0 rejected
+rate            : 476.9 fps, 1.01 MB/s
+sequence        : 1 .. 2384, gaps 0, duplicates 0
+PL drops        : +0 (total 0)
+PL fifo overflow: no
+epoch           : 1 (0 transitions)
+header          : 1024 bins, 9765625 Hz span, centre 1000000000 Hz, window 4
+peak            : bin 157 @ 1001.475 MHz, -18.00 dBFS
+floor           : -110.75 dBFS
+verdict         : PL DATA OK
+```
+
+### 判读
+
+| 现象 | 含义 | 先查什么 |
+|---|---|---|
+| `bad magic` 占满 | PL 没有在 payload 前写 V1 帧头 | `spectrum_frame_builder` 是否被例化、`s_axis_tvalid` 是否到达 |
+| `zero filled` > 0 | 槽内容全 0，DMA 没写 | DMACR 中断使能、PL AXIS 是否有 `tvalid` |
+| `zero power` > 0 | 有帧但幅度全是 `0x8000` | FFT 是否有输入、CIC/HB 是否被旁路 |
+| `total == 0` | 一个完成都没有 | 中断使能、`START` 是否成功 |
+| `PL drops` 增长 | 组帧准入失败（下游反压） | `0x13C` 是否同时报 FIFO 溢出 |
+| `sequence gaps` > 0 | PL 或 DMA 丢帧 | 对照 `PL drops` 判断丢在哪一侧 |
+
+退出码：`0` 表示至少收到一个有效帧，`1` 表示没有有效帧，`2` 表示设备打开/配置失败。可以直接写进脚本做上电自检。
 
 ## 8. 应用交叉编译
 

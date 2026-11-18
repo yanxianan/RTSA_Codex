@@ -22,6 +22,7 @@
 - [软件需求规格说明书](design/实时频谱分析仪软件需求规格说明书.md)
 - [软件总体实现架构与设计方案](design/实时频谱分析仪软件总体实现架构与设计方案.md)
 - [PL/PS 频谱接口设计](design/PL_PS_Spectrum_Interface_Design_v1.md)
+- [幅度语义与标定规范](design/幅度语义与标定规范.md)
 - [DMA 数据源接口与 PL/PS 协议](design/DMA数据源接口与PL_PS协议确认清单.md)
 - [ZU47DR PL/AXI DMA 接入差距与实施方案](design/ZU47DR_PL_AXIDMA频谱数据接入差距分析与后续实施方案.md)
 

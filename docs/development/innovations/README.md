@@ -18,14 +18,14 @@
 | 01 | CPU Raster 异步离屏渲染 | 静态层、`Format_RGB16` 目标图、单离屏工作线程、最新 `RenderContext` 覆盖、脏区贴图、同步兜底 | 已实现；PC 有历史渲染数据；板端待验 | [打开](./01_EMBEDDED_RENDERING_OPTIMIZATION.md) |
 | 02 | DMA 环形缓冲、完成队列溢出处理与消费限流 | 驱动回填溢出 slot；用户态 `poll`、单轮最多 64 帧、约 60 FPS 发布节流、槽位及时归还 | 已实现；真实 PL/DMA 吞吐和恢复待验 | [打开](./02_AXI_DMA_RING_BUFFER_SELF_HEALING.md) |
 | 03 | 峰值搜索与相邻峰值导航 | 门限过滤、局部极大值、左右 3 dB excursion、边界回退、NMS、循环导航 | 已实现并有单元测试；板端频点语义待确认 | [打开](./03_FAST_SPECTRUM_PEAK_DETECTION.md) |
-| 04 | Indexed8 瀑布图环形滚屏 | 单行写入、环形头指针、双切片绘制、调色板切换、64 至 2048 行历史 | 已实现；`rtsa_waterfall_tests` 已注册；当前 15 项测试未复测 | [打开](./04_WATERFALL_RING_BUFFER_SLICING.md) |
+| 04 | Indexed8 瀑布图环形滚屏 | 单行写入、环形头指针、双切片绘制、调色板切换、64 至 2048 行历史 | 已实现；`rtsa_waterfall_tests` 已注册；当前 21 项测试未复测 | [打开](./04_WATERFALL_RING_BUFFER_SLICING.md) |
 | 05 | RGB16 静态层与主线程几何解耦 | 静态层和离屏目标图使用 `Format_RGB16`；几何在离屏线程构建；主线程脏区贴图 | 已实现；LinuxFB 最终链路收益板端待验 | [打开](./05_LINUXFB_RGB16_ZERO_CONVERSION.md) |
 
 ## 阅读边界
 
 - “已实现”只说明仓库中存在对应机制，不等于 ZU47DR 板端已经达到某个 FPS、延迟或稳定性指标。
 - 历史性能数字必须同时写明平台、日期、测试集、分辨率和测量方法，不能跨平台外推。
-- 当前测试集为 15 项。仓库历史记录中的 `14/14` 是 2026-07-26 旧测试集结果，不包含后来加入的 `rtsa_waterfall_tests`。
+- 当前测试集为 21 项。仓库历史记录中的 `14/14` 是 2026-07-26 旧测试集结果，不包含后来加入的 `rtsa_waterfall_tests` 与 `rtsa_frame_codec_tests` 等；2026-11-04 已在 Windows Qt 6.10.2 Debug 构建中完成当时 20 项的全部通过。
 - 真实 DMA 吞吐、丢帧、端到端延迟、缓存一致性、绝对幅度标定和 24 小时长稳仍属于板端或协议待确认事项。
 - 渲染优化资料中的早期板端数字如果缺少原始日志和可重复步骤，只能视为线索，不能作为验收证据。
 

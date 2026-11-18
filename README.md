@@ -7,11 +7,11 @@
 | 状态 | 内容 |
 |---|---|
 | 已实现 | Qt Widgets 应用、模拟源、DMA 用户态源、Linux DMA 驱动、频谱/瀑布图显示、轨迹、Marker、CSV/PNG、JSON 场景、日志和自动测试代码 |
-| PC 已验证 | Windows Qt 6 构建、20/20 CTest、离屏 GUI、模拟数据管线和 PL 行为仿真 |
+| PC 已验证 | Windows Qt 6 构建、21/21 CTest、离屏 GUI、模拟数据管线和 PL 行为仿真 |
 | 板端待验 | PetaLinux/Qt 5.15 实际构建、ZU47DR 显示、DMA 吞吐、缓存一致性、触摸和长稳 |
-| 协议/标定待确认 | RBW/PSD/每 bin 功率语义、绝对幅度标定；V1 帧头已实现 |
+| 标定待完成 | 纵轴已冻结为“一个 RBW 内的功率”（[规范](docs/design/幅度语义与标定规范.md)）；绝对 dBm 标定未做；V1 帧头已实现 |
 
-当前测试集为 20 项 CTest。2026-11-04 在 Windows Qt 6.10.2 Debug 构建中已完成 20/20 通过；仓库中的 2026-07-26 历史 14/14 只对应旧测试集，不能作为当前结论。
+当前测试集为 21 项 CTest（20 项应用测试 + 1 项 `rtsa_frame_tool` 自检）。2026-11-04 在 Windows Qt 6.10.2 Debug 构建中完成了当时 20 项的全部通过；仓库中的 2026-07-26 历史 14/14 只对应更早的测试集，不能作为当前结论。
 
 ## 项目定位
 
@@ -20,7 +20,7 @@
 - 源码兼容基线：Qt 6.x，并保持 Qt 5.15.x API 兼容；
 - 渲染方式：CPU Raster `QPainter`，不依赖 GPU、OpenGL、Qt Quick 或 `QOpenGLWidget`；
 - 数据流：数据源发布完整频谱帧，GUI 只消费最新完整帧，测量与导出使用完整频点；
-- 当前默认数据源：`simulated`；Linux 设备可用时可选择 `dma`。
+- 当前默认数据源：`simulated`；Linux 设备可用时可选择 `dma`；不接板时可用 `replay` 回放抓好的 dump。
 
 PL 输出协议已按 V1 接口方案实现为：64 字节版本化帧头 + 每 bin 2 字节的 `int16` 对数幅度（0.01 dB/LSB，dBFS）。DMA 用户态实现从帧头读取 bin count、span、center、trace mode、window 和 calibration offset，不再把裸 `int32` 当作幅度。当前 PL 默认输出 1024 点；65536 点和 200 MHz 级带宽仍需后续 PL 资源/时序扩展。
 
@@ -34,9 +34,11 @@ PL 输出协议已按 V1 接口方案实现为：64 字节版本化帧头 + 每 
 - 开始/连续、单次、暂停/继续、停止，采集异常可隔离并重新启动；
 - Linux `DmaSpectrumSource`：`open`、`mmap`、`poll`、`ioctl` 环形缓冲；
 - DMA 启动前通过 `/dev/uioX` 的 `rtsa_regs` 写入 Center/Span/Calibration/Epoch；找不到 UIO 时回退到 PL 默认配置；
-- 128 个 256 KiB 槽位，共 32 MiB 映射区；每轮 `poll` 最多处理 64 帧；
-- 默认 DMA 配置为 1,024 bins、Center 1 GHz、Span 200 MHz、约 60 FPS UI 发布、FFT shift 关闭；
+- 128 个 132 KiB 槽位（`RTSA_SLOT_SIZE`），共约 16.5 MiB 映射区；每轮 `poll` 最多处理 64 帧；
+- 默认 DMA 配置为 1,024 bins、Center 1 GHz、约 60 FPS UI 发布；
+- DMA 模式下 Span 锁定为硬件 FFT span，默认 9.765625 MHz（`CIC=8/HB=2`）；`DmaSourceConfig::spanHz` 的 200 MHz 默认值会被 `hardwareSpanHz` 覆盖；
 - PL 输出 64 B 帧头 + `int16` 对数幅度，PS 直接解析为 dBFS；
+- 离线回放源 `ReplaySpectrumSource`：读取 `dd` 抓下的 dump，按 V1 帧头解码后以可配置帧率发布，支持循环、暂停和单次；用于不接板复现真实数据下的显示与标定行为；
 - 非 Linux 平台会明确报错，不会回退到模拟源。
 
 ### 频谱、瀑布图与交互
@@ -91,7 +93,8 @@ src/
   plot/        频谱绘制、瀑布图和色表
   services/    配置、日志、CSV 导出
   ui/          主窗口、主题和频率输入控件
-tests/         20 项 Qt Test / CTest
+tests/         21 项 Qt Test / CTest
+tools/         离线帧诊断工具（analyze / gen / selftest，不依赖 Qt）
 driver/DMA/    Linux dmaengine 驱动、UAPI 和设备树示例
 config/        模拟场景
 ```
@@ -138,17 +141,22 @@ build\win-qt6-release\src\rtsa_app.exe --log-level info `
 
 | 参数 | 说明 |
 |---|---|
-| `--source simulated\|dma` | 选择数据源，默认 `simulated` |
+| `--source simulated\|dma\|replay` | 选择数据源，默认 `simulated` |
+| `--replay-file <path>` | 回放用的 DMA dump（`dd if=/dev/rtsa_dma`）；仅搭配 `--source replay` |
 | `--scenario <path>` | 加载模拟场景；仅允许搭配模拟源 |
 | `--fullscreen` | 全屏启动 |
 | `--smoke-test-ms <ms>` | 自动采集后退出，适合冒烟测试 |
+| `--render-mode direct\|offscreen` | 频谱渲染路径，默认 `offscreen` |
+| `--display-fps 30\|60\|100` | 界面刷新上限，默认 `100` |
+| `--render-diagnostics` | 输出渲染耗时百分位与覆盖计数 |
+| `--render-benchmark off\|static\|trace\|waterfall\|mixed` | 合成渲染负载，默认 `off` |
 | `--log-dir <path>` | 指定日志目录 |
 | `--log-level debug\|info\|warning\|error` | 设置最低日志级别 |
-| `--log-max-bytes <bytes>` | 单文件最小 1,024 字节 |
-| `--log-retained-files <1-10>` | 保留轮转文件数量 |
+| `--log-max-bytes <bytes>` | 单文件最小 1,024 字节，默认 5,242,880 |
+| `--log-retained-files <1-10>` | 保留轮转文件数量，默认 3 |
 | `--no-file-log` | 关闭文件日志，仅用于测试/诊断 |
 
-退出码：`2` 日志参数错误，`3` 未知数据源，`4` 数据源创建失败，`5` DMA 与场景参数冲突，`6` 场景读取失败。
+退出码：`2` 日志参数错误，`3` 未知数据源，`4` 数据源创建失败，`5` DMA 与场景参数冲突，`6` 场景读取失败，`7` 渲染模式/刷新率/基准参数非法或无法应用。
 
 ## Linux / PetaLinux 构建
 
@@ -185,6 +193,7 @@ export QT_QPA_FB_HIDECURSOR=1
 | 选项 | 默认值 | 说明 |
 |---|---:|---|
 | `RTSA_BUILD_TESTS` | `ON` | 构建测试；SDK 不含 Qt Test 时设为 `OFF` |
+| `RTSA_BUILD_TOOLS` | `ON` | 构建 `tools/` 下的离线诊断工具（不依赖 Qt） |
 | `RTSA_ENABLE_WARNINGS_AS_ERRORS` | `OFF` | 将编译警告视为错误 |
 | `RTSA_TARGET_PETALINUX` | `OFF` | 启用严格 PetaLinux/AArch64 检查 |
 | `RTSA_DEPLOY_WINDOWS_RUNTIME` | `ON` | Windows 安装时运行 `windeployqt` |
@@ -193,7 +202,7 @@ export QT_QPA_FB_HIDECURSOR=1
 
 ## 测试
 
-当前 `tests/CMakeLists.txt` 注册 20 项测试：
+当前 `tests/CMakeLists.txt` 注册 21 项测试：
 
 | 测试 | 覆盖重点 |
 |---|---|
@@ -217,6 +226,7 @@ export QT_QPA_FB_HIDECURSOR=1
 | `rtsa_app_scenario_source_mismatch` | DMA 与场景冲突退出码 |
 | `rtsa_app_missing_scenario` | 场景读取失败退出码 |
 | `rtsa_app_invalid_render_benchmark` | 非法渲染基准模式退出码 |
+| `rtsa_frame_tool_selftest` | 离线帧工具：流/槽位布局识别、序号缺口、坏帧定位、标定偏移和 bin 中心频率 |
 
 历史报告中的性能数据来自 2026-07-26 的 Windows Qt 6 Release 环境，例如 16,384 点请求 1,000 FPS、1920×1080 主窗口等。性能结论只在当时平台和测试条件下成立，不能直接外推到 ZU47DR。详细记录见[项目实现与验证报告](docs/development/项目实现与验证报告.md)。
 
@@ -254,7 +264,7 @@ bin,frequency_hz,amplitude_dbfs
 - 真实 DMA 路径已有用户态实现和驱动，但尚无 ZU47DR 板端吞吐、缓存一致性、延迟和长稳证据；
 - V1 帧头已实现，但当前 PL 仍固定 1024 点；默认 span 9.765625 MHz，`CIC=1/HB=0` 的旁路模式可到 312.5 MHz，精确 200 MHz 和更大 FFT 点数尚未落地；
 - PS→PL 的 UIO 寄存器控制层已接入启动前和运行中 staging + commit：软参数帧边界生效，DDS/CIC/HB 由 PL 内部重配，DMA 不停机；迹线模式和 4096/16384/65536 点仍待实现；
-- 每 bin 是功率还是 PSD、RBW/ENBW 和绝对幅度标定尚未冻结；
+- 纵轴已冻结为“一个 RBW 内的功率”，并含 FFT 点数/窗相干增益归一化（[幅度语义与标定规范](docs/design/幅度语义与标定规范.md)）；绝对 dBm 标定与频率相关校准仍未完成；
 - 区间峰值/信道功率只有核心实现和测试，当前 GUI 没有对应控件；
 - PetaLinux/Qt 5.15 交叉编译和 linuxfb/X11/Wayland 显示仍需在目标 rootfs 验证；
 - Windows 模拟性能结果不能替代板端性能结果；
