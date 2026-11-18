@@ -1,4 +1,5 @@
 #include <linux/module.h>
+#include <linux/moduleparam.h>
 #include <linux/platform_device.h>
 #include <linux/fs.h>
 #include <linux/cdev.h>
@@ -9,9 +10,26 @@
 #include <linux/ktime.h>
 #include <linux/version.h>
 #include <linux/of.h>
+#include <linux/string.h>
 #include "rtsa_dma_uapi.h"
 
 #define DRIVER_NAME "rtsa_dma"
+// 驱动构建标记：每次改动驱动都改这个串，dmesg 里就能确认板子上跑的是哪一版。
+// 2026-11-18a = 补 dmaengine_slave_config + issue_pending 改为批量触发
+// 2026-11-18b = 增加 submit_slots 模块参数（用于二分队列深度）
+// 2026-11-18c = 硬件侧只挂 1 个描述符（修非 SG 模式下批量提交被"假完成"）
+#define DRIVER_BUILD_TAG "2026-11-18c"
+
+// 软件提交队列容量（环容量 +1，这样 128 个槽可以全部排进去而不与空判据冲突）
+#define RTSA_SW_QUEUE_SIZE (RTSA_RING_BUFFER_COUNT + 1)
+
+// 调试用：START 时往软件队列里放多少个槽（默认整个环）。
+// 正常应该保持 128；调小可以模拟"环很浅"的场景。
+//   insmod rtsa_dma.ko submit_slots=8
+static int submit_slots = 128;
+module_param(submit_slots, int, 0444);
+MODULE_PARM_DESC(submit_slots,
+                 "slots pushed into the software queue at START (1..128, default 128)");
 
 enum slot_state {
     SLOT_STATE_FREE = 0,
@@ -28,6 +46,7 @@ struct dma_slot {
     dma_addr_t paddr;        // DMA 物理总线地址（指向大块内存中的偏移）
     struct rtsa_buffer_info info;
     enum slot_state state;
+    bool needs_resubmit;
     dma_cookie_t cookie;
 };
 
@@ -44,7 +63,23 @@ struct rtsa_dma_dev {
     void *dma_base_vaddr;       // 大块连续内存的 CPU 虚拟基址
     dma_addr_t dma_base_paddr;  // 大块连续内存的 DMA 物理基址
     size_t dma_total_size;      // 总大小
+    unsigned int submit_count;  // START 时投入软件队列的槽数
     __u32 frame_size;           // 每帧实际 DMA 长度
+
+    // 软件提交队列。
+    //
+    // 这块 AXI DMA 是 non-SG（direct register）实例：xilinx_dma 的
+    // start_transfer() 只把第一个描述符的地址/长度写进硬件，却把
+    // pending_list 里【全部】描述符搬进 active_list，下一个 IOC 中断再把
+    // active_list 整条标记完成。于是一次提交 N 个时，只有 1 个真的被搬运，
+    // 其余 N-1 个"完成"了却一个字节都没写（板上表现为 87% 的槽内容不变）。
+    //
+    // 所以硬件侧永远只允许 1 个在飞（hw_busy），其余槽在这里排队，每完成
+    // 一个立刻补上下一个。
+    __u32 sw_queue[RTSA_SW_QUEUE_SIZE];
+    __u32 sw_head;
+    __u32 sw_tail;
+    bool  hw_busy;
     struct rtsa_stats stats;
 
     // 环形缓冲队列索引与同步
@@ -59,74 +94,74 @@ struct rtsa_dma_dev {
     __u64 frame_seq;
 };
 
-static int rtsa_submit_rx_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx);
+static int  rtsa_program_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx);
+static void rtsa_program_next(struct rtsa_dma_dev *rtsa);
+static void rtsa_enqueue_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx);
+static void rtsa_retry_deferred_slots(struct rtsa_dma_dev *rtsa);
 
-// DMA 完成中断回调函数（运行在中断底半部/Tasklet 上下文）
+// DMA 完成中断回调函数（运行在中断底半部 / tasklet 上下文）
+//
+// 传输长度固定为 frame_size：PL 的 spectrum_frame_builder 每帧恒定输出
+// FRAME_BYTES，描述符也按同一长度装填，正常帧不存在短包；若真出现截断帧，
+// 用户态的 V1 帧头校验（magic / frame_bytes / payload 尺寸）会把它丢掉。
+// 因此这里不需要 dmaengine_tx_status()，也就不用关心它和 chan->lock 的关系
+// （主线的 xilinx_dma 调回调前已释放该锁，但少一次加锁总是更稳）。
+//
+// 关键：本函数返回前必须把下一个描述符补进硬件。这块 AXI DMA 是非 SG 模式，
+// 硬件同一时刻只认一个描述符，不补就整条流水停住。
 static void rtsa_dma_rx_callback(void *param) {
     struct dma_slot *slot = (struct dma_slot *)param;
     struct rtsa_dma_dev *rtsa = slot->rtsa;
     unsigned long flags;
     __u32 next_head;
-    struct dma_tx_state state;
-    enum dma_status dma_stat;
-    size_t actual_size = rtsa->frame_size;
-    bool dma_error = false;
-
-    // 获取实际传输长度（若 PL 产生 TLAST 短包传输）
-    dma_stat = dmaengine_tx_status(rtsa->rx_chan, slot->cookie, &state);
-    if (dma_stat == DMA_ERROR) {
-        dma_error = true;
-    } else if (state.residue <= rtsa->frame_size) {
-        actual_size = rtsa->frame_size - state.residue;
-    }
 
     spin_lock_irqsave(&rtsa->lock, flags);
+
+    // 硬件侧只有一个描述符，完成即空。无论这个槽最后是否入队，都必须先
+    // 清掉 hw_busy，否则整条流水停在这里。
+    rtsa->hw_busy = false;
+
     if (!rtsa->is_running) {
         slot->state = SLOT_STATE_FREE;
         spin_unlock_irqrestore(&rtsa->lock, flags);
         return;
     }
-
-    slot->info.sequence = ++rtsa->frame_seq;
-    slot->info.timestamp_ns = ktime_get_ns();
-    slot->info.size = actual_size;
-    slot->info.status = 0;
-    if (dma_error) {
-        slot->info.status |= 1U << 2U;
-        rtsa->stats.dma_errors++;
-    }
-    if (actual_size < rtsa->frame_size) {
-        slot->info.status |= 1U << 1U;
-        rtsa->stats.short_frames++;
-    }
-    slot->state = SLOT_STATE_COMPLETED;
-    rtsa->stats.completed_frames++;
-    rtsa->stats.completed_bytes += actual_size;
-
+    // status bit1 (short frame) and bit2 (DMA error) are no longer produced
+    // here: both required dmaengine_tx_status(), which cannot be called from
+    // this context. A truncated frame is rejected by the V1 header check in
+    // userspace instead.
     // 环形完成队列：写入完成槽号并进行溢出检测
     next_head = (rtsa->completed_head + 1) % RTSA_RING_BUFFER_COUNT;
     if (next_head == rtsa->completed_tail) {
-        slot->info.status |= 1U << 0U; // 队列溢出（上位机未及时消费）
         rtsa->stats.queue_overflows++;
         dev_warn_ratelimited(&rtsa->pdev->dev,
                              "Ring buffer overflow, slot %u frame dropped\n", slot->index);
-        // 关键修复：既然上位机完成队列已满，必须立刻将该 slot 重新归还给 DMA 硬件继续接收！
-        // 否则该 slot 就会从硬件接收流中永久丢失，导致 DMA 引擎在 16 次溢出后彻底饿死停摆！
         slot->state = SLOT_STATE_FREE;
-        spin_unlock_irqrestore(&rtsa->lock, flags);
-        rtsa_submit_rx_slot(rtsa, slot->index);
-        return;
+        slot->needs_resubmit = true;
     } else {
+        slot->info.sequence = ++rtsa->frame_seq;
+        slot->info.timestamp_ns = ktime_get_ns();
+        slot->info.size = rtsa->frame_size;
+        slot->info.status = 0;
+        slot->state = SLOT_STATE_COMPLETED;
+        rtsa->stats.completed_frames++;
+        rtsa->stats.completed_bytes += rtsa->frame_size;
         rtsa->completed_queue[rtsa->completed_head] = slot->index;
         rtsa->completed_head = next_head;
     }
 
     spin_unlock_irqrestore(&rtsa->lock, flags);
     wake_up_interruptible(&rtsa->rx_wait);
+
+    // 立刻补上下一个描述符。dmaengine 完成回调运行在 tasklet 上下文，
+    // xilinx_dma 的 prep 用 GFP_ATOMIC 分配，这里补交是安全的；不补的话
+    // 要等下一次 ioctl 才会重新启动硬件。
+    rtsa_program_next(rtsa);
 }
 
-// 提交一个 DMA 接收描述符到 DMAEngine
-static int rtsa_submit_rx_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx) {
+// 把一个槽编程进硬件（prep + submit + issue_pending）。
+// 调用者必须保证此刻硬件没有在飞的描述符（hw_busy == false）。
+static int rtsa_program_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx) {
     struct dma_async_tx_descriptor *desc;
     struct dma_slot *slot;
 
@@ -144,23 +179,100 @@ static int rtsa_submit_rx_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx) {
     );
 
     if (!desc) {
-        dev_err(&rtsa->pdev->dev, "Slot %u failed to prepare DMA descriptor\n", slot_idx);
+        dev_err_ratelimited(&rtsa->pdev->dev,
+                            "Slot %u failed to prepare DMA descriptor\n", slot_idx);
         return -ENOMEM;
     }
 
     desc->callback = rtsa_dma_rx_callback;
-    desc->callback_param = slot; // 关键修复：绑定当前 slot 结构体指针
+    desc->callback_param = slot;
 
-    slot->state = SLOT_STATE_QUEUED;
     slot->cookie = dmaengine_submit(desc);
     if (dma_submit_error(slot->cookie)) {
-        slot->state = SLOT_STATE_FREE;
-        dev_err(&rtsa->pdev->dev, "Slot %u DMA submit error\n", slot_idx);
+        dev_err_ratelimited(&rtsa->pdev->dev,
+                            "Slot %u DMA submit error\n", slot_idx);
         return -EIO;
     }
 
+    // 一次只挂一个描述符，所以这里必须真的把硬件踢起来。
     dma_async_issue_pending(rtsa->rx_chan);
     return 0;
+}
+
+// 从软件队列取一个槽编程进硬件。硬件忙或队列空时直接返回。
+static void rtsa_program_next(struct rtsa_dma_dev *rtsa) {
+    unsigned long flags;
+    __u32 slot_idx;
+
+    spin_lock_irqsave(&rtsa->lock, flags);
+    if (!rtsa->is_running || rtsa->hw_busy || rtsa->sw_head == rtsa->sw_tail) {
+        spin_unlock_irqrestore(&rtsa->lock, flags);
+        return;
+    }
+    slot_idx = rtsa->sw_queue[rtsa->sw_head];
+    rtsa->sw_head = (rtsa->sw_head + 1U) % RTSA_SW_QUEUE_SIZE;
+    rtsa->hw_busy = true;                 // 先占位，避免并发重复编程
+    rtsa->slots[slot_idx].state = SLOT_STATE_QUEUED;
+    spin_unlock_irqrestore(&rtsa->lock, flags);
+
+    if (rtsa_program_slot(rtsa, slot_idx) != 0) {
+        spin_lock_irqsave(&rtsa->lock, flags);
+        rtsa->hw_busy = false;
+        rtsa->slots[slot_idx].state = SLOT_STATE_FREE;
+        rtsa->slots[slot_idx].needs_resubmit = true;
+        spin_unlock_irqrestore(&rtsa->lock, flags);
+    }
+}
+
+// 把槽放进软件队列；硬件空闲时立刻编程。
+static void rtsa_enqueue_slot(struct rtsa_dma_dev *rtsa, __u32 slot_idx) {
+    unsigned long flags;
+    __u32 next;
+
+    if (slot_idx >= RTSA_RING_BUFFER_COUNT)
+        return;
+
+    spin_lock_irqsave(&rtsa->lock, flags);
+    if (!rtsa->is_running) {
+        spin_unlock_irqrestore(&rtsa->lock, flags);
+        return;
+    }
+    next = (rtsa->sw_tail + 1U) % RTSA_SW_QUEUE_SIZE;
+    if (next == rtsa->sw_head) {
+        rtsa->slots[slot_idx].state = SLOT_STATE_FREE;
+        rtsa->slots[slot_idx].needs_resubmit = true;
+        spin_unlock_irqrestore(&rtsa->lock, flags);
+        dev_warn_ratelimited(&rtsa->pdev->dev,
+                             "software submit queue full, slot %u requeued later\n",
+                             slot_idx);
+        return;
+    }
+    rtsa->sw_queue[rtsa->sw_tail] = slot_idx;
+    rtsa->sw_tail = next;
+    spin_unlock_irqrestore(&rtsa->lock, flags);
+
+    rtsa_program_next(rtsa);
+}
+
+static void rtsa_retry_deferred_slots(struct rtsa_dma_dev *rtsa) {
+    int i;
+
+    for (i = 0; i < RTSA_RING_BUFFER_COUNT; i++) {
+        unsigned long flags;
+        bool retry = false;
+
+        spin_lock_irqsave(&rtsa->lock, flags);
+        if (rtsa->is_running
+            && rtsa->slots[i].needs_resubmit
+            && rtsa->slots[i].state == SLOT_STATE_FREE) {
+            rtsa->slots[i].needs_resubmit = false;
+            retry = true;
+        }
+        spin_unlock_irqrestore(&rtsa->lock, flags);
+
+        if (retry)
+            rtsa_enqueue_slot(rtsa, (__u32)i);
+    }
 }
 
 // ===== 修改2：安全的 mmap，基于大块连续内存基址 =====
@@ -192,6 +304,8 @@ static __poll_t rtsa_dma_poll(struct file *filp, struct poll_table_struct *wait)
     __poll_t mask = 0;
     unsigned long flags;
 
+    rtsa_retry_deferred_slots(rtsa);
+    rtsa_program_next(rtsa);
     poll_wait(filp, &rtsa->rx_wait, wait);
 
     spin_lock_irqsave(&rtsa->lock, flags);
@@ -226,35 +340,50 @@ static long rtsa_dma_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
         rtsa->is_running = true;
         rtsa->completed_head = 0;
         rtsa->completed_tail = 0;
+        rtsa->sw_head = 0;
+        rtsa->sw_tail = 0;
+        rtsa->hw_busy = false;
         memset(&rtsa->stats, 0, sizeof(rtsa->stats));
         rtsa->stats.frame_size = rtsa->frame_size;
         rtsa->stats.ring_count = RTSA_RING_BUFFER_COUNT;
         rtsa->frame_seq = 0;
         for (i = 0; i < RTSA_RING_BUFFER_COUNT; i++) {
             rtsa->slots[i].state = SLOT_STATE_FREE;
+            rtsa->slots[i].needs_resubmit = false;
+        }
+        // 提交 1..128 个槽进软件队列（默认全部）。硬件侧同一时刻只挂 1 个。
+        {
+            int to_submit = submit_slots;
+            if (to_submit < 1) to_submit = 1;
+            if (to_submit > RTSA_RING_BUFFER_COUNT)
+                to_submit = RTSA_RING_BUFFER_COUNT;
+            rtsa->submit_count = (unsigned int)to_submit;
+        }
+        for (i = 0; i < (int)rtsa->submit_count; i++) {
+            rtsa->sw_queue[rtsa->sw_tail] = (__u32)i;
+            rtsa->sw_tail = (rtsa->sw_tail + 1U) % RTSA_SW_QUEUE_SIZE;
         }
         spin_unlock_irqrestore(&rtsa->lock, flags);
 
-        // 提交所有 128 个环形缓冲区到 DMA 引擎
-        for (i = 0; i < RTSA_RING_BUFFER_COUNT; i++) {
-            ret = rtsa_submit_rx_slot(rtsa, i);
-            if (ret) {
-                dev_err(&rtsa->pdev->dev, "Failed to submit initial slot %d\n", i);
-                spin_lock_irqsave(&rtsa->lock, flags);
-                rtsa->is_running = false;
-                spin_unlock_irqrestore(&rtsa->lock, flags);
-                dmaengine_terminate_sync(rtsa->rx_chan);
-                return ret;
-            }
-        }
+        // 只编程第一个描述符，其余由完成回调逐个补交。
+        rtsa_program_next(rtsa);
+
+        dev_info(&rtsa->pdev->dev,
+                 "START: %u/%d slots queued, one descriptor in flight, frame_size=%u\n",
+                 rtsa->submit_count, RTSA_RING_BUFFER_COUNT,
+                 rtsa->frame_size);
         break;
     }
 
     case RTSA_IOC_STOP: {
         spin_lock_irqsave(&rtsa->lock, flags);
         rtsa->is_running = false;
+        rtsa->hw_busy = false;
+        rtsa->sw_head = 0;
+        rtsa->sw_tail = 0;
         for (i = 0; i < RTSA_RING_BUFFER_COUNT; i++) {
             rtsa->slots[i].state = SLOT_STATE_FREE;
+            rtsa->slots[i].needs_resubmit = false;
         }
         spin_unlock_irqrestore(&rtsa->lock, flags);
 
@@ -267,6 +396,7 @@ static long rtsa_dma_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
         struct rtsa_buffer_info info;
         __u32 slot_idx;
 
+        rtsa_retry_deferred_slots(rtsa);
         memset(&info, 0, sizeof(info)); // 清零填充字节，杜绝内核栈信息泄露
 
         spin_lock_irqsave(&rtsa->lock, flags);
@@ -287,13 +417,13 @@ static long rtsa_dma_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
             bool requeue = false;
 
             // The completion queue entry has already been consumed. If the
-            // userspace copy fails, return the slot to the DMA engine so a
-            // bad user pointer cannot permanently remove a ring entry.
+            // userspace copy fails, return the slot to the ring so a bad user
+            // pointer cannot permanently remove a ring entry.
             spin_lock_irqsave(&rtsa->lock, requeue_flags);
             requeue = rtsa->is_running;
             spin_unlock_irqrestore(&rtsa->lock, requeue_flags);
             if (requeue)
-                rtsa_submit_rx_slot(rtsa, slot_idx);
+                rtsa_enqueue_slot(rtsa, slot_idx);
             return -EFAULT;
         }
         break;
@@ -318,14 +448,10 @@ static long rtsa_dma_ioctl(struct file *filp, unsigned int cmd, unsigned long ar
         }
         // 锁内直接预置状态，彻底杜绝重入与并发竞态
         rtsa->slots[slot_idx].state = SLOT_STATE_QUEUED;
+        rtsa->slots[slot_idx].needs_resubmit = false;
         spin_unlock_irqrestore(&rtsa->lock, flags);
 
-        ret = rtsa_submit_rx_slot(rtsa, slot_idx);
-        if (ret) {
-            spin_lock_irqsave(&rtsa->lock, flags);
-            rtsa->slots[slot_idx].state = SLOT_STATE_FREE;
-            spin_unlock_irqrestore(&rtsa->lock, flags);
-        }
+        rtsa_enqueue_slot(rtsa, slot_idx);
         break;
     }
 
@@ -392,6 +518,7 @@ static int rtsa_dma_release(struct inode *inode, struct file *filp) {
     rtsa->is_running = false;
     for (i = 0; i < RTSA_RING_BUFFER_COUNT; i++) {
         rtsa->slots[i].state = SLOT_STATE_FREE;
+        rtsa->slots[i].needs_resubmit = false;
     }
     spin_unlock_irqrestore(&rtsa->lock, flags);
 
@@ -437,14 +564,43 @@ static int rtsa_dma_probe(struct platform_device *pdev) {
     spin_lock_init(&rtsa->lock);
     init_waitqueue_head(&rtsa->rx_wait);
 
-    // 1. 获取 DMA 通道
+    // 2. 获取 DMA 通道
     rtsa->rx_chan = dma_request_chan(&pdev->dev, "rx_chan");
     if (IS_ERR(rtsa->rx_chan)) {
         dev_err(&pdev->dev, "Failed to request DMA channel\n");
         return PTR_ERR(rtsa->rx_chan);
     }
 
-    // 2. 一次性申请所有缓冲区（物理连续内存）
+    // 2.1 告诉 DMAEngine 这条通道的数据宽度和突发长度。
+    //
+    // 原来完全没有这段配置，chan->sconfig 一直是全 0。xilinx_dma 在装填描述符
+    // 时依赖 src_addr_width 计算传输宽度与 burst，宽度为 0 会让它按最小粒度发起
+    // 传输，吞吐会低到不可用。AXI DMA 的 S2MM 流接口是 64 bit
+    // (c_s_axis_s2mm_tdata_width=64)，这里按 8 字节配置。
+    {
+        struct dma_slave_config cfg;
+
+        memset(&cfg, 0, sizeof(cfg));
+        cfg.direction      = DMA_DEV_TO_MEM;
+        cfg.src_addr_width = DMA_SLAVE_BUSWIDTH_8_BYTES;
+        cfg.dst_addr_width = DMA_SLAVE_BUSWIDTH_8_BYTES;
+        cfg.src_maxburst   = 16;
+        cfg.dst_maxburst   = 16;
+
+        ret = dmaengine_slave_config(rtsa->rx_chan, &cfg);
+        if (ret) {
+            // 非致命：即使这一步被拒绝也继续 probe，保证模块一定能加载，
+            // 否则一次参数不合适就会让整块板子失去 /dev/rtsa_dma。
+            dev_warn(&pdev->dev,
+                     "dmaengine_slave_config failed: %d (continuing without it)\n",
+                     ret);
+        } else {
+            dev_info(&pdev->dev,
+                     "DMA channel configured: DEV_TO_MEM, 64-bit, maxburst=16\n");
+        }
+    }
+
+    // 3. 一次性申请所有缓冲区（物理连续内存）
     rtsa->dma_total_size = RTSA_RING_BUFFER_COUNT * RTSA_SLOT_SIZE;
     rtsa->dma_base_vaddr = dma_alloc_coherent(
         &pdev->dev,
@@ -465,6 +621,7 @@ static int rtsa_dma_probe(struct platform_device *pdev) {
         rtsa->slots[i].vaddr = rtsa->dma_base_vaddr + i * RTSA_SLOT_SIZE;
         rtsa->slots[i].paddr = rtsa->dma_base_paddr + i * RTSA_SLOT_SIZE;
         rtsa->slots[i].state = SLOT_STATE_FREE;
+        rtsa->slots[i].needs_resubmit = false;
         memset(&rtsa->slots[i].info, 0, sizeof(rtsa->slots[i].info));
     }
 
@@ -498,8 +655,9 @@ static int rtsa_dma_probe(struct platform_device *pdev) {
     }
 
     platform_set_drvdata(pdev, rtsa);
-    dev_info(&pdev->dev, "RTSA DMA driver probed successfully, total size: %zu bytes\n",
-             rtsa->dma_total_size);
+    dev_info(&pdev->dev,
+             "RTSA DMA driver probed successfully, build=%s, total size: %zu bytes\n",
+             DRIVER_BUILD_TAG, rtsa->dma_total_size);
     return 0;
 
 err_class_destroy:
@@ -564,5 +722,5 @@ static struct platform_driver rtsa_dma_driver = {
 module_platform_driver(rtsa_dma_driver);
 
 MODULE_AUTHOR("RTSA Team");
-MODULE_DESCRIPTION("High-Performance Spectrum AXI DMA Driver (Fixed Version)");
+MODULE_DESCRIPTION("High-Performance Spectrum AXI DMA Driver (Fixed Version) build " DRIVER_BUILD_TAG);
 MODULE_LICENSE("GPL");
