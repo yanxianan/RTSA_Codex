@@ -22,6 +22,9 @@ module axi_bram_ctrl(
     input [31:0] status_frame_drop_count,
     input status_fft_overflow,
     input status_rfdc_mismatch,
+    // RFDC NCO 更新握手状态（logic_clk 域）。
+    input nco_busy,
+    input nco_timeout,
     output reg [15:0] dds_phase_step_h,
     output reg [15:0] dds_phase_step_l,
     output reg [3:0] dma_mode,
@@ -48,6 +51,7 @@ module axi_bram_ctrl(
     output reg [7:0]  cfg_window_type,
     output reg [31:0] cfg_cal_offset_q16_16,
     output reg [15:0] cfg_config_epoch,
+    output reg [47:0] cfg_nco_word,
     output wire       config_commit_pulse
 );
 
@@ -58,6 +62,9 @@ reg [15:0] r_cic_rate_cfg;
 reg [7:0] r_cic_trunc_cfg;
 reg [2:0] r_hb_level;
 reg [15:0] r_max_hold_frames_cfg;
+// RFDC NCO 频率字：48 bit 拆成 32 + 16 两个寄存器，复位值 = 1.7 GHz。
+reg [31:0] r_nco_word_low;
+reg [31:0] r_nco_word_high;
 
 // 六个触发寄存器，地址紧接当前工程最后一个寄存器0x224。
 reg r_trigger_enable;
@@ -99,6 +106,8 @@ reg [15:0] r_com_cfg_accum_frames;
 reg [7:0]  r_com_cfg_window_type;
 reg [31:0] r_com_cfg_cal_offset_q16_16;
 reg [15:0] r_com_cfg_config_epoch;
+reg [31:0] r_com_nco_word_low;
+reg [31:0] r_com_nco_word_high;
 
 // Committed配置同步到logic_clk时钟域。
 (* ASYNC_REG = "TRUE" *) reg [15:0] r1_com_phase_step_h, r2_com_phase_step_h;
@@ -108,6 +117,8 @@ reg [15:0] r_com_cfg_config_epoch;
 (* ASYNC_REG = "TRUE" *) reg [7:0]  r1_com_cic_trunc_cfg, r2_com_cic_trunc_cfg;
 (* ASYNC_REG = "TRUE" *) reg [2:0]  r1_com_hb_level, r2_com_hb_level;
 (* ASYNC_REG = "TRUE" *) reg [15:0] r1_com_max_hold_frames_cfg, r2_com_max_hold_frames_cfg;
+(* ASYNC_REG = "TRUE" *) reg [31:0] r1_com_nco_word_low,  r2_com_nco_word_low;
+(* ASYNC_REG = "TRUE" *) reg [15:0] r1_com_nco_word_high, r2_com_nco_word_high;
 
 // 触发配置同步到logic_clk时钟域。
 reg r1_trigger_enable, r2_trigger_enable;
@@ -193,6 +204,8 @@ always @(posedge axi_bram_clk) begin
         r_cfg_cal_offset_q16_16  <= -32'sd12451840;
         r_cfg_config_epoch       <= 16'd1;
         r_cfg_commit_toggle      <= 1'b0;
+        r_nco_word_low           <= 32'h3D70A3D7; // 1.7 GHz @ 5 GSPS
+        r_nco_word_high          <= 32'h0000570A;
         r_com_phase_step_h       <= 16'h004E;
         r_com_phase_step_l       <= 16'hA4A9;
         r_com_cic_rate_cfg       <= 16'd8;
@@ -209,6 +222,8 @@ always @(posedge axi_bram_clk) begin
         r_com_cfg_window_type    <= 8'd4;
         r_com_cfg_cal_offset_q16_16 <= -32'sd12451840;
         r_com_cfg_config_epoch   <= 16'd1;
+        r_com_nco_word_low       <= 32'h3D70A3D7;
+        r_com_nco_word_high      <= 32'h0000570A;
     end
     else if (axi_bram_wr_en && !axi_bram_addr[12]) begin
         case (axi_bram_addr[11:2])
@@ -247,6 +262,9 @@ always @(posedge axi_bram_clk) begin
                 r_pre_sample_num  <= axi_bram_wd_din[12:0];
                 r_post_sample_num <= axi_bram_wd_din[28:16];
             end
+            // 0x240/0x244：RFDC NCO 频率字 [31:0] / [47:32]。
+            'h90: r_nco_word_low  <= axi_bram_wd_din;
+            'h91: r_nco_word_high <= {16'd0, axi_bram_wd_din[15:0]};
             // 0x100..0x120：频谱帧头配置。
             'h40: r_cfg_center_low        <= axi_bram_wd_din;
             'h41: r_cfg_center_high       <= axi_bram_wd_din;
@@ -279,6 +297,8 @@ always @(posedge axi_bram_clk) begin
                 r_com_cfg_window_type    <= r_cfg_window_type;
                 r_com_cfg_cal_offset_q16_16 <= r_cfg_cal_offset_q16_16;
                 r_com_cfg_config_epoch   <= r_cfg_config_epoch;
+                r_com_nco_word_low       <= r_nco_word_low;
+                r_com_nco_word_high      <= r_nco_word_high;
             end
             default: ;
         endcase
@@ -346,6 +366,7 @@ always @(posedge logic_clk) begin
         cfg_window_type <= 8'd4;
         cfg_cal_offset_q16_16 <= -32'sd12451840;
         cfg_config_epoch <= 16'd1;
+        cfg_nco_word <= 48'h570A_3D70_A3D7;
     end
     else begin
         r1_com_phase_step_h <= r_com_phase_step_h;
@@ -372,6 +393,8 @@ always @(posedge logic_clk) begin
         r1_cfg_window_type <= r_com_cfg_window_type;
         r1_cfg_cal_offset_q16_16 <= r_com_cfg_cal_offset_q16_16;
         r1_cfg_config_epoch <= r_com_cfg_config_epoch;
+        r1_com_nco_word_low  <= r_com_nco_word_low;
+        r1_com_nco_word_high <= r_com_nco_word_high;
         r1_cfg_commit_toggle <= r_cfg_commit_toggle;
         r1_capture_arm_toggle <= r_capture_arm_toggle;
         r1_trigger_clear_toggle <= r_trigger_clear_toggle;
@@ -400,6 +423,8 @@ always @(posedge logic_clk) begin
         r2_cfg_window_type <= r1_cfg_window_type;
         r2_cfg_cal_offset_q16_16 <= r1_cfg_cal_offset_q16_16;
         r2_cfg_config_epoch <= r1_cfg_config_epoch;
+        r2_com_nco_word_low  <= r1_com_nco_word_low;
+        r2_com_nco_word_high <= r1_com_nco_word_high;
         r2_cfg_commit_toggle <= r1_cfg_commit_toggle;
         r3_cfg_commit_toggle <= r2_cfg_commit_toggle;
         r4_cfg_commit_toggle <= r3_cfg_commit_toggle;
@@ -437,6 +462,9 @@ always @(posedge logic_clk) begin
         cfg_window_type <= r2_cfg_window_type;
         cfg_cal_offset_q16_16 <= r2_cfg_cal_offset_q16_16;
         cfg_config_epoch <= r2_cfg_config_epoch;
+        cfg_nco_word <= {
+            16'd0, r2_com_nco_word_high[15:0], r2_com_nco_word_low
+        };
     end
 end
 
@@ -519,6 +547,10 @@ always @(posedge axi_bram_clk) begin
                 3'd0,
                 r_pre_sample_num
             };
+            'h90: axi_bram_rd_dout <= r_nco_word_low;
+            'h91: axi_bram_rd_dout <= {16'd0, r_nco_word_high};
+            // 0x248: bit0 = 更新进行中，bit1 = 握手超时。
+            'h92: axi_bram_rd_dout <= {30'd0, nco_timeout, nco_busy};
             'h8f: axi_bram_rd_dout <= {
                 14'd0,
                 r1_trigger_bin,

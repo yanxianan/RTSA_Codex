@@ -44,6 +44,7 @@ PlConfig makePlConfig(const DmaSourceConfig& config)
     plConfig.hbLevel = config.hbLevel;
     plConfig.maxHoldFrames = config.maxHoldFrames;
     plConfig.ddsFrequencyHz = config.ddsFrequencyHz;
+    plConfig.ncoFrequencyWord = config.ncoFrequencyWord;
     return plConfig;
 }
 

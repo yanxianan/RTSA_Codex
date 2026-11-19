@@ -30,6 +30,8 @@ struct DmaSourceConfig {
     std::uint8_t hbLevel = 2U;                 // 0..6
     std::uint16_t maxHoldFrames = 80U;
     double ddsFrequencyHz = 1.5e6;
+    // 48 bit RFDC NCO frequency word implied by centerFrequencyHz.
+    std::uint64_t ncoFrequencyWord = 95701492081623ULL;
     std::uint8_t windowType = 4U;              // Blackman-Harris
     std::int32_t calibrationOffsetQ16_16 = -12451840; // -190.0 dB
     std::uint16_t configEpoch = 1U;

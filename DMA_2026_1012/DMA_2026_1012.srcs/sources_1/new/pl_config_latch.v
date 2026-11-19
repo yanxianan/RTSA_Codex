@@ -38,6 +38,7 @@ module pl_config_latch (
     input  wire [7:0]   shadow_cic_trunc,
     input  wire [2:0]   shadow_hb_level,
     input  wire [15:0]  shadow_max_hold_frames,
+    input  wire [47:0]  shadow_nco_word,
 
     output reg  [63:0]  active_center_freq_hz,
     output reg  [63:0]  active_span_hz,
@@ -52,6 +53,7 @@ module pl_config_latch (
     output reg  [7:0]   active_cic_trunc,
     output reg  [2:0]   active_hb_level,
     output reg  [15:0]  active_max_hold_frames,
+    output reg  [47:0]  active_nco_word,
 
     output reg          cfg_hold,
     output reg          datapath_reset,
@@ -114,6 +116,7 @@ always @(posedge clk) begin
         active_cic_trunc          <= 8'd31;
         active_hb_level           <= 3'd2;
         active_max_hold_frames    <= 16'd80;
+        active_nco_word           <= 48'h570A_3D70_A3D7;
     end else begin
         if (commit_pulse && state != S_IDLE) begin
             pending <= 1'b1;
@@ -151,6 +154,7 @@ always @(posedge clk) begin
                     active_cic_trunc         <= shadow_cic_trunc;
                     active_hb_level          <= shadow_hb_level;
                     active_max_hold_frames   <= shadow_max_hold_frames;
+                    active_nco_word          <= shadow_nco_word;
 
                     // The latest shadow values have been captured. A commit
                     // that arrives later will set pending again.

@@ -317,7 +317,6 @@ private:
     bool lastUiWasDma_ = false;
     QString replayPath_;
     bool replayGeometrySynced_ = false;
-    double centerBeforeAdcHz_ = 1.0e9;
     int lastDmaMode_ = 1;
 
     std::uint64_t lastDisplayedPublicationSequence_ = 0;

@@ -597,6 +597,28 @@ payload        = 1024 × int16
 3. 再读 high；
 4. 若两次 high 不同，重读。
 
+### 6.6 NCO 频率字寄存器（已实现）
+
+中心频率不再只是帧头标注：RFADC 模式下它直接驱动 RFDC 的 NCO。
+实现地址以 `src/core/PlRegisterMap.h` 为准（0x228～0x23C 已被触发模块占用）。
+
+| 偏移 | 名称 | 读/写 | 说明 |
+|---:|---|---|---|
+| 0x240 | `NCO_WORD_LOW` | RW | NCO 频率字 [31:0] |
+| 0x244 | `NCO_WORD_HIGH` | RW | NCO 频率字 [47:32]，高 16 位有效 |
+| 0x248 | `NCO_STATUS` | R | bit0 = 更新进行中，bit1 = 握手超时（粘滞） |
+
+频率字格式：
+
+```text
+FQWD = round(f_nco / f_adc x 2^48)      f_adc = 5 GHz
+```
+
+48 位二进制补码，可表示 ±2.5 GHz，分辨率约 17.8 µHz。
+寄存器随 `CONFIG_EPOCH` + `COMMIT` 原子生效，与帧头 `center` 同一帧对齐。
+PL 侧通过 `nco_port_driver` 把字搬过 `r_clk` → `clk_adc` 时钟域，并用
+RFDC 的 `UPDATE_EN` 在频率字稳定后打一拍脉冲。
+
 ---
 
 ## 7. PL 实现方案

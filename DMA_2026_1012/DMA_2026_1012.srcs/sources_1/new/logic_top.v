@@ -14,6 +14,7 @@ module logic_top (
     // 业务数据通路时钟和复位。
     // logic_clk对应频谱处理模块的r_clk，r_rst和w_rst均为低有效复位。
     input  wire         logic_clk,
+    input  wire         clk_adc,      // RFDC clk_adc：NCO RTS 端口采样时钟
     input  wire         r_rst,
     input  wire         w_clk,
     input  wire         w_rst,
@@ -55,8 +56,53 @@ module logic_top (
     output wire [11:0]  reg_addr,
     output wire         reg_wr_en,
     output wire         reg_rd_en,
-    output wire [15:0]  reg_data
+    output wire [15:0]  reg_data,
+
+    // RFDC NCO RTS：每个已使能 Tile 的 converter0 一组，两路共用同一频率字。
+    output wire [47:0]  nco0_freq_word,
+    output wire         nco0_update,
+    output wire         nco0_phase_reset,
+    output wire [47:0]  nco1_freq_word,
+    output wire         nco1_update,
+    output wire         nco1_phase_reset
 );
+
+wire [47:0] cfg_nco_word;
+wire [47:0] active_nco_word;
+wire        nco_busy0, nco_timeout0;
+wire        nco_busy1, nco_timeout1;
+wire        nco_busy    = nco_busy0 | nco_busy1;
+wire        nco_timeout = nco_timeout0 | nco_timeout1;
+
+// -----------------------------------------------------------------------------
+// NCO RTS 驱动：把帧边界锁存的频率字搬过时钟域，并在 clk_adc 域产生更新脉冲。
+// 两个 Tile 共用同一个中心频率，因此共用 active_nco_word。
+// -----------------------------------------------------------------------------
+nco_port_driver u_nco_tile0 (
+    .clk            (logic_clk),
+    .rst            (!r_rst),
+    .clk_adc        (clk_adc),
+    .nco_word       (active_nco_word),
+    .nco_freq_out   (nco0_freq_word),
+    .nco_update_en  (nco0_update),
+    .busy           (nco_busy0),
+    .timeout        (nco_timeout0)
+);
+
+nco_port_driver u_nco_tile1 (
+    .clk            (logic_clk),
+    .rst            (!r_rst),
+    .clk_adc        (clk_adc),
+    .nco_word       (active_nco_word),
+    .nco_freq_out   (nco1_freq_word),
+    .nco_update_en  (nco1_update),
+    .busy           (nco_busy1),
+    .timeout        (nco_timeout1)
+);
+
+// 相位复位保持无效：每次更新只改频率、不改相位，频谱不会跳相。
+assign nco0_phase_reset = 1'b0;
+assign nco1_phase_reset = 1'b0;
 
 // -----------------------------------------------------------------------------
 // PS下发给频谱处理模块的配置。
@@ -186,6 +232,10 @@ reg_ctrl u_reg_ctrl (
     .reg_rd_en              (reg_rd_en),
     .reg_data               (reg_data),
 
+    .cfg_nco_word           (cfg_nco_word),
+    .nco_busy               (nco_busy),
+    .nco_timeout            (nco_timeout),
+
     .dma_mode               (dma_mode),
     .dds_phase_step_l       (dds_phase_step_l),
     .dds_phase_step_h       (dds_phase_step_h),
@@ -239,6 +289,7 @@ pl_config_latch u_pl_config_latch (
     .shadow_cic_trunc           (cic_trunc_cfg),
     .shadow_hb_level            (hb_level),
     .shadow_max_hold_frames     (max_hold_frames_cfg),
+    .shadow_nco_word            (cfg_nco_word),
 
     .active_center_freq_hz      (active_cfg_center_freq_hz),
     .active_span_hz             (active_cfg_span_hz),
@@ -253,6 +304,7 @@ pl_config_latch u_pl_config_latch (
     .active_cic_trunc           (active_cic_trunc_cfg),
     .active_hb_level            (active_hb_level),
     .active_max_hold_frames     (active_max_hold_frames_cfg),
+    .active_nco_word            (active_nco_word),
 
     .cfg_hold                   (active_cfg_hold),
     .datapath_reset             (active_datapath_reset),

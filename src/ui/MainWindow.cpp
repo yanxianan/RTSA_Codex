@@ -2,6 +2,7 @@
 
 #include "core/AmplitudeUnits.h"
 #include "core/FrequencyMapper.h"
+#include "core/NcoFrequency.h"
 #include "core/PlRegisterMap.h"
 #include "core/SpectrumMeasurements.h"
 #include "plot/SpectrumPlotWidget.h"
@@ -954,6 +955,37 @@ void MainWindow::configureSourceFromUi()
         // DMA frames are always rendered at the hardware FFT span. The
         // display-span control is locked to the same value in DMA mode.
         cfg.spanHz = static_cast<double>(cfg.hardwareSpanHz);
+
+        // Centre frequency and NCO are one physical parameter.  The RFDC can
+        // only down-convert inside the first Nyquist zone, so keep the whole
+        // analysis band in range and encode the result as the 48 bit NCO word.
+        {
+            const double halfSpan = static_cast<double>(cfg.hardwareSpanHz) * 0.5;
+            const double limit = ncoFrequencyLimitHz();
+            if (cfg.centerFrequencyHz == 0U) {
+                cfg.centerFrequencyHz = static_cast<std::uint64_t>(
+                    std::llround(kRfadcNcoCenterHz));
+            }
+            const double maxCenter = limit - halfSpan;
+            // In DDS mode the centre is only an axis label; in ADC mode it is
+            // the NCO itself and must stay inside the first Nyquist zone.
+            if (cfg.dmaMode >= 2U && maxCenter > halfSpan) {
+                const double requested = static_cast<double>(cfg.centerFrequencyHz);
+                const double clamped = std::clamp(requested, halfSpan, maxCenter);
+                cfg.centerFrequencyHz = static_cast<std::uint64_t>(
+                    std::llround(clamped));
+                if (centerFrequencySpin_
+                    && std::fabs(clamped - requested) > 1.0) {
+                    // Keep the control honest: show the value the hardware got.
+                    const QSignalBlocker blocker(centerFrequencySpin_);
+                    centerFrequencySpin_->setFrequencyHz(clamped);
+                }
+            }
+            std::uint64_t word = cfg.ncoFrequencyWord;
+            if (ncoFrequencyWord(static_cast<double>(cfg.centerFrequencyHz), word)) {
+                cfg.ncoFrequencyWord = word;
+            }
+        }
         cfg.traceMode = 1U; // PL data path implements Max Hold.
         cfg.frameBytes = 2112U;
         ++cfg.configEpoch;
@@ -2492,7 +2524,8 @@ QWidget* MainWindow::buildHardwareGroup()
            "1024 点复数 FFT 的 span 等于该采样率。"));
 
     auto* note = new QLabel(
-        tr("参数实时下发到 PL；RFADC0/1 当前固定 NCO 1.7 GHz，"
+        tr("参数实时下发到 PL；RFADC0/1 的中心频率直接驱动 RFDC 的 NCO，"
+           "可调范围 0～2.5 GHz（需保证分析带宽落在第一奈奎斯特区内）。"
            "CIC/HB/DDS/信号来源切换会有短暂重建间隙。"
            "312.5 MHz 直通（CIC=1/HB=0）建议 Max Hold ≥16，以降低 DMA 帧率。"), group);
     note->setWordWrap(true);
@@ -3773,19 +3806,13 @@ void MainWindow::updateHardwareUiState()
     const int hardwareMode = dmaModeCombo_
         ? dmaModeCombo_->currentData().toInt()
         : 1;
-    const bool adcCenterLocked = isDma && hardwareMode >= 2;
     if (centerFrequencySpin_) {
-        if (adcCenterLocked && lastDmaMode_ < 2) {
-            centerBeforeAdcHz_ = centerFrequencySpin_->frequencyHz();
-        }
-        if (adcCenterLocked) {
+        if (isDma && hardwareMode >= 2 && lastDmaMode_ < 2
+            && centerFrequencySpin_->frequencyHz() <= 0.0) {
             const QSignalBlocker blocker(centerFrequencySpin_);
             centerFrequencySpin_->setFrequencyHz(kRfadcNcoCenterHz);
-        } else if (lastDmaMode_ >= 2) {
-            const QSignalBlocker blocker(centerFrequencySpin_);
-            centerFrequencySpin_->setFrequencyHz(centerBeforeAdcHz_);
         }
-        centerFrequencySpin_->setEnabled(!adcCenterLocked && !isReplay);
+        centerFrequencySpin_->setEnabled(!isReplay);
     }
     lastDmaMode_ = isDma ? hardwareMode : 1;
 

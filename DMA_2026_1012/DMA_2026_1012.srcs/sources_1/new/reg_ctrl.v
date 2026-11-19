@@ -22,6 +22,9 @@ module reg_ctrl (
     input  wire         capture_done,
     input  wire         config_busy,
     input  wire [15:0]  active_config_epoch,
+    // RFDC NCO 更新握手状态（logic_clk 域）。
+    input  wire         nco_busy,
+    input  wire         nco_timeout,
 
     output wire         reg_clk,
     output wire [11:0]  reg_addr,
@@ -55,6 +58,7 @@ module reg_ctrl (
     output wire [7:0]   cfg_window_type,
     output wire [31:0]  cfg_cal_offset_q16_16,
     output wire [15:0]  cfg_config_epoch,
+    output wire [47:0]  cfg_nco_word,
     output wire         config_commit_pulse,
 
     // 只读数据通路状态（0x4E/0x4F）。
@@ -98,6 +102,8 @@ axi_bram_ctrl u_axi_bram_ctrl (
     .capture_done        (capture_done),
     .config_busy         (config_busy),
     .active_config_epoch (active_config_epoch),
+    .nco_busy            (nco_busy),
+    .nco_timeout         (nco_timeout),
     .status_frame_drop_count (status_frame_drop_count),
     .status_fft_overflow (status_fft_overflow),
     .status_rfdc_mismatch(status_rfdc_mismatch),
@@ -124,6 +130,7 @@ axi_bram_ctrl u_axi_bram_ctrl (
     .cfg_window_type     (cfg_window_type),
     .cfg_cal_offset_q16_16(cfg_cal_offset_q16_16),
     .cfg_config_epoch    (cfg_config_epoch),
+    .cfg_nco_word        (cfg_nco_word),
     .config_commit_pulse (config_commit_pulse)
 );
 

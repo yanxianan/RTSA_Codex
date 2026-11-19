@@ -30,6 +30,14 @@ inline constexpr std::uint32_t kPlRegHbLevel = 0x218U;
 inline constexpr std::uint32_t kPlRegCicConfigValid = 0x21CU;
 inline constexpr std::uint32_t kPlRegCicConfigBusy = 0x220U;
 inline constexpr std::uint32_t kPlRegMaxHoldFrames = 0x224U;
+// RFDC fine mixer NCO frequency word (48 bit, two's complement, fs = 5 GSPS).
+// Programmed together with the centre frequency so the frame header and the
+// datapath always agree.
+// 0x228..0x23C are taken by the trigger block, so the NCO word lives at 0x240.
+inline constexpr std::uint32_t kPlRegNcoWordLow = 0x240U;
+inline constexpr std::uint32_t kPlRegNcoWordHigh = 0x244U;
+// Read-only: bit0 = update in flight, bit1 = handshake timeout.
+inline constexpr std::uint32_t kPlRegNcoStatus = 0x248U;
 
 // Read-only data-path health counters.
 inline constexpr std::uint32_t kPlRegFrameDropCount = 0x138U;
@@ -69,6 +77,9 @@ struct PlConfig {
     std::uint8_t hbLevel = 2U;                // 0..6, decimation = 2^level
     std::uint16_t maxHoldFrames = 80U;
     double ddsFrequencyHz = 1.5e6;
+    // NCO word implied by centerFrequencyHz.  Defaults to 1.7 GHz so a PL that
+    // has never been configured keeps the IP's original centre frequency.
+    std::uint64_t ncoFrequencyWord = 95701492081623ULL;
 };
 
 // True when the digital gain matches the profile the dBFS trim was estimated

@@ -32,7 +32,16 @@ module DMA_TOP (
     output wire [11:0]  reg_addr,
     output wire         reg_wr_en,
     output wire         reg_rd_en,
-    output wire [15:0]  reg_data
+    output wire [15:0]  reg_data,
+
+    // RFDC NCO RTS：接到 usp_rf_data_converter 的 NCO 实时信号端口。
+    input  wire         adc_clk,
+    output wire [47:0]  adc0_nco_freq,
+    output wire         adc0_nco_update,
+    output wire         adc0_nco_phase_reset,
+    output wire [47:0]  adc1_nco_freq,
+    output wire         adc1_nco_update,
+    output wire         adc1_nco_phase_reset
 );
 
 // -----------------------------------------------------------------------------
@@ -182,7 +191,15 @@ logic_top u0_logic_top (
     .reg_addr                  (reg_addr),
     .reg_wr_en                 (reg_wr_en),
     .reg_rd_en                 (reg_rd_en),
-    .reg_data                  (reg_data)
+    .reg_data                  (reg_data),
+
+    .clk_adc                   (adc_clk),
+    .nco0_freq_word            (adc0_nco_freq),
+    .nco0_update               (adc0_nco_update),
+    .nco0_phase_reset          (adc0_nco_phase_reset),
+    .nco1_freq_word            (adc1_nco_freq),
+    .nco1_update               (adc1_nco_update),
+    .nco1_phase_reset          (adc1_nco_phase_reset)
 );
 
 endmodule

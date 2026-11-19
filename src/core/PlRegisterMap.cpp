@@ -278,6 +278,12 @@ bool PlRegisterMap::writeFrameFields(const PlConfig& config) noexcept
                        static_cast<std::uint32_t>(config.calibrationOffsetQ16_16)) && ok;
     ok = writeRegister(kPlRegConfigEpoch,
                        static_cast<std::uint32_t>(config.configEpoch)) && ok;
+    // Centre frequency and NCO word travel together: the span the user sees and
+    // the band the ADC actually down-converts must never disagree.
+    ok = writeRegister(kPlRegNcoWordLow,
+                       static_cast<std::uint32_t>(config.ncoFrequencyWord)) && ok;
+    ok = writeRegister(kPlRegNcoWordHigh,
+                       static_cast<std::uint32_t>(config.ncoFrequencyWord >> 32U)) && ok;
     return ok;
 }
 
@@ -386,6 +392,9 @@ PlConfig PlRegisterMap::readConfig() const noexcept
         static_cast<std::uint8_t>(read(kPlRegHbLevel) & 0x07U);
     config.maxHoldFrames =
         static_cast<std::uint16_t>(read(kPlRegMaxHoldFrames) & 0xFFFFU);
+    config.ncoFrequencyWord =
+        static_cast<std::uint64_t>(read(kPlRegNcoWordLow))
+        | (static_cast<std::uint64_t>(read(kPlRegNcoWordHigh)) << 32U);
     const std::uint32_t phaseStep =
         (read(kPlRegDdsPhaseHigh) << 16U)
         | (read(kPlRegDdsPhaseLow) & 0xFFFFU);

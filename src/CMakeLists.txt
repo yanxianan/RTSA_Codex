@@ -10,6 +10,8 @@ add_library(rtsa_core STATIC
     core/FrequencyMapper.h
     core/LatestFrameStore.cpp
     core/LatestFrameStore.h
+    core/NcoFrequency.cpp
+    core/NcoFrequency.h
     core/PlRegisterMap.cpp
     core/PlRegisterMap.h
     core/SpectrumFrame.h

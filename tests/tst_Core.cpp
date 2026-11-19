@@ -2,6 +2,7 @@
 #include "core/EnvelopeReducer.h"
 #include "core/FrequencyMapper.h"
 #include "core/FramePool.h"
+#include "core/NcoFrequency.h"
 #include "core/SpectrumPipeline.h"
 #include "core/SpectrumMeasurements.h"
 #include "core/TraceProcessor.h"
@@ -38,6 +39,10 @@ private slots:
     void rangeMeasurementsRejectInvalidInputs();
     void traceModesReuseBoundedOutputFrames_data();
     void traceModesReuseBoundedOutputFrames();
+    void ncoWordRoundTripsAcrossTheBand();
+    void ncoWordRejectsOutOfBandRequests();
+    void ncoWordEncodesNegativeFrequencies();
+    void ncoWordMatchesKnownReference();
 };
 
 void CoreTests::frequencyMappingClampsAtEdges()
@@ -339,6 +344,53 @@ void CoreTests::traceModesReuseBoundedOutputFrames()
         QVERIFY(result);
     }
     QVERIFY(processor.reusableOutputFrameCount() <= std::size_t(2));
+}
+
+void CoreTests::ncoWordRoundTripsAcrossTheBand()
+{
+    const double frequencies[] = { 0.0, 1.5e6, 100.0e6, 1.6e9, 1.7e9, 2.4e9, -1.7e9 };
+    for (const double frequency : frequencies) {
+        std::uint64_t word = 0U;
+        QVERIFY2(ncoFrequencyWord(frequency, word),
+                 qPrintable(QString::number(frequency)));
+        const double back = ncoFrequencyFromWord(word);
+        QVERIFY2(std::fabs(back - frequency) < 1.0e-3,
+                 qPrintable(QStringLiteral("f=%1 back=%2").arg(frequency).arg(back)));
+    }
+}
+
+void CoreTests::ncoWordRejectsOutOfBandRequests()
+{
+    std::uint64_t word = 0U;
+    QVERIFY(!ncoFrequencyWord(2.6e9, word));
+    QVERIFY(!ncoFrequencyWord(-2.6e9, word));
+    QVERIFY(!ncoFrequencyWord(std::numeric_limits<double>::quiet_NaN(), word));
+    QVERIFY(!ncoFrequencyWord(std::numeric_limits<double>::infinity(), word));
+    QVERIFY(!ncoFrequencyWord(1.0e6, word, 0.0));
+
+    // Exactly fs/2 is still representable and lands on the 2^47 half-scale point.
+    QVERIFY(ncoFrequencyWord(2.5e9, word));
+    QCOMPARE(word, std::uint64_t(1) << 47);
+}
+
+void CoreTests::ncoWordEncodesNegativeFrequencies()
+{
+    std::uint64_t word = 0U;
+    QVERIFY(ncoFrequencyWord(-1.7e9, word));
+    QVERIFY((word & 0x800000000000ULL) != 0U);
+    QVERIFY(std::fabs(ncoFrequencyFromWord(word) + 1.7e9) < 1.0e-3);
+}
+
+void CoreTests::ncoWordMatchesKnownReference()
+{
+    std::uint64_t word = 0U;
+    // 1.25 GHz is exactly fs/4, so the word must be 2^46 with no rounding.
+    QVERIFY(ncoFrequencyWord(1.25e9, word));
+    QCOMPARE(word, std::uint64_t(0x400000000000ULL));
+
+    // 1.7 GHz, the value the current bitstream hard-codes in the IP.
+    QVERIFY(ncoFrequencyWord(1.7e9, word));
+    QCOMPARE(word, std::uint64_t(95701492081623ULL));
 }
 
 } // namespace rtsa
