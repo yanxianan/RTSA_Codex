@@ -23,8 +23,8 @@
 module tb_frame_builder_stall;
 
 localparam integer BIN_COUNT   = 1024;
-localparam integer FRAME_BYTES = 64 + BIN_COUNT * 2;
-localparam integer BEAT_COUNT  = FRAME_BYTES / 8; // 264
+localparam integer FRAME_BYTES = 80 + BIN_COUNT * 2;
+localparam integer BEAT_COUNT  = FRAME_BYTES / 8; // 266
 
 reg clk = 1'b0;
 always #2 clk = ~clk;
@@ -106,6 +106,11 @@ spectrum_frame_builder #(
     .cfg_cal_offset_q16_16 (cfg_cal_offset_q16_16),
     .cfg_config_epoch    (cfg_config_epoch),
     .cfg_hold            (cfg_hold),
+    .cfg_overlap_percent (16'd75),
+    .cfg_gap_count       (32'd0),
+    .s_frame_fft_count   (16'd1),
+    .s_frame_peak_bin    (16'd0),
+    .s_frame_peak_data   (64'd0),
     .s_axis_tdata        (s_tdata),
     .s_axis_tvalid       (s_tvalid),
     .s_axis_tready       (s_tready),

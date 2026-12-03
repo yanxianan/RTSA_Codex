@@ -1,5 +1,6 @@
 #include "core/EnvelopeReducer.h"
 #include "core/PlRegisterMap.h"
+#include "core/RealtimeMetrics.h"
 #include "core/SpectrumFrameCodec.h"
 #include "core/SpectrumMeasurements.h"
 #include "core/SpectrumPipeline.h"
@@ -101,6 +102,10 @@ private slots:
     void windowFactorsMatchRtlCoefficients();
     void calibrationProfileReportsGainDrift();
     void plRegisterMapReadsDataPathDiagnostics();
+    void parsesV2HeaderAndDecodesRealtimeMetadata();
+    void effectiveOverlapRespectsThroughputGuard();
+    void poiTrackerComputesWindowPoiAndMinPulse();
+    void plRegisterMapWritesOverlapModeAndReadsFftCount();
 };
 
 void FrameCodecTests::parsesValidHeader()
@@ -137,7 +142,7 @@ void FrameCodecTests::rejectsBadMagic()
 void FrameCodecTests::rejectsBadVersion()
 {
     auto data = makeFrame(1024U, false);
-    writeLe16(data, 0x04U, 2U);
+    writeLe16(data, 0x04U, 3U);
     SpectrumFrameHeader header;
     SpectrumFrameParseError error = SpectrumFrameParseError::None;
     QVERIFY(!parseSpectrumFrameHeader(data.data(), data.size(), header, error));
@@ -522,10 +527,140 @@ void FrameCodecTests::plRegisterMapReadsDataPathDiagnostics()
 
     memory[kPlRegFrameDropCount / 4U] = 42U;
     memory[kPlRegDataPathStatus / 4U] = 0x3U;
+    memory[kPlRegFftCount / 4U] = 12345U;
     diagnostics = registers.readDiagnostics();
     QCOMPARE(diagnostics.frameDropCount, 42U);
+    QCOMPARE(diagnostics.fftCount, 12345U);
     QVERIFY(diagnostics.fftFifoOverflow);
     QVERIFY(diagnostics.rfdcValidMismatch);
+}
+
+void FrameCodecTests::parsesV2HeaderAndDecodesRealtimeMetadata()
+{
+    constexpr std::uint32_t kBins = 1024U;
+    const std::size_t frameBytes = spectrumFrameBytesForVersion(
+        kBins, static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001),
+        kSpectrumFrameVersionV2);
+    QCOMPARE(frameBytes, std::size_t(2128U));
+
+    std::vector<std::uint8_t> raw(frameBytes, 0U);
+    writeLe32(raw, 0x00U, kSpectrumFrameMagic);
+    writeLe16(raw, 0x04U, kSpectrumFrameVersionV2);
+    writeLe16(raw, 0x06U, kSpectrumFrameHeaderBytesV2);
+    writeLe32(raw, 0x08U, static_cast<std::uint32_t>(frameBytes));
+    writeLe32(raw, 0x0CU, 0x00000101U); // natural order (fftShift=0)
+    writeLe64(raw, 0x10U, 100U);
+    writeLe64(raw, 0x18U, 50000U);
+    writeLe64(raw, 0x20U, 1700000000ULL);
+    writeLe64(raw, 0x28U, 156250000ULL);
+    writeLe32(raw, 0x30U, kBins);
+    raw[0x34U] = 1U;
+    writeLe16(raw, 0x35U, 80U);
+    raw[0x37U] = kWindowBlackmanHarris;
+    writeLe32(raw, 0x38U, static_cast<std::uint32_t>(-12451840)); // -190.0 dB
+    raw[0x3CU] = static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001);
+    raw[0x3DU] = 0U;
+    writeLe16(raw, 0x3EU, 4U);
+
+    // V2 extension bytes 0x40..0x4F
+    writeLe32(raw, 0x40U, 80U);    // fft_count
+    writeLe16(raw, 0x44U, 50U);    // overlap_percent = 50%
+    writeLe16(raw, 0x46U, 157U);   // raw peak_bin -> centered = 157 + 512 = 669
+    writeLe32(raw, 0x48U, 12U);    // gap_count
+    writeLe16(raw, 0x4CU, static_cast<std::uint16_t>(std::int16_t(13806))); // 138.06 - 190 = -51.94 dBFS
+    writeLe16(raw, 0x4EU, 0U);
+
+    writeLe16(raw, kSpectrumFrameHeaderBytesV2 + 157U * 2U,
+              static_cast<std::uint16_t>(std::int16_t(13806)));
+
+    SpectrumFrameHeader header;
+    SpectrumFrameParseError error = SpectrumFrameParseError::None;
+    QVERIFY(parseSpectrumFrameHeader(raw.data(), raw.size(), header, error));
+    QVERIFY(header.hasV2Extension);
+    QCOMPARE(header.version, kSpectrumFrameVersionV2);
+    QCOMPARE(header.headerBytes, kSpectrumFrameHeaderBytesV2);
+    QCOMPARE(header.fftCount, 80U);
+    QCOMPARE(header.overlapPercent, std::uint16_t(50U));
+    QCOMPARE(header.peakBin, std::uint16_t(157U));
+    QCOMPARE(header.gapCount, 12U);
+    QCOMPARE(header.peakLogDb001, std::int16_t(13806));
+
+    SpectrumFrame frame;
+    QVERIFY(decodeFrame(header, raw.data() + header.headerBytes,
+                        raw.size() - header.headerBytes, frame, error));
+    QVERIFY(frame.metadata.hasRealtimeMeta);
+    QCOMPARE(frame.metadata.fftCount, 80U);
+    QCOMPARE(frame.metadata.overlapPercent, std::uint16_t(50U));
+    QCOMPARE(frame.metadata.gapCount, 12U);
+    QCOMPARE(frame.metadata.peakBin, std::uint16_t(669U));
+    QVERIFY(std::abs(frame.hardwarePeakDb() - frame.binDb(669U)) < 1.0e-4F);
+    QVERIFY(std::abs(frame.hardwarePeakDb() - (-51.94F)) < 0.02F);
+}
+
+void FrameCodecTests::effectiveOverlapRespectsThroughputGuard()
+{
+    // 312.5 MSPS (CIC=1, HB=0) always clamps to 0%.
+    QCOMPARE(effectiveOverlapPercent(1U, 0U, kPlOverlapModeAuto), std::uint16_t(0U));
+    QCOMPARE(effectiveOverlapPercent(1U, 0U, kPlOverlapMode75), std::uint16_t(0U));
+    // 156.25 MSPS (CIC=1, HB=1) supports up to 50%; Auto picks 50%, 75% clamps to 50%.
+    QCOMPARE(effectiveOverlapPercent(1U, 1U, kPlOverlapModeAuto), std::uint16_t(50U));
+    QCOMPARE(effectiveOverlapPercent(1U, 1U, kPlOverlapMode0), std::uint16_t(0U));
+    QCOMPARE(effectiveOverlapPercent(1U, 1U, kPlOverlapMode75), std::uint16_t(50U));
+    // Narrowband (<=78.125 MSPS) supports 0/50/75%; Auto picks 75%.
+    QCOMPARE(effectiveOverlapPercent(8U, 2U, kPlOverlapModeAuto), std::uint16_t(75U));
+    QCOMPARE(effectiveOverlapPercent(8U, 2U, kPlOverlapMode0), std::uint16_t(0U));
+    QCOMPARE(effectiveOverlapPercent(8U, 2U, kPlOverlapMode50), std::uint16_t(50U));
+    QCOMPARE(effectiveOverlapPercent(8U, 2U, kPlOverlapMode75), std::uint16_t(75U));
+}
+
+void FrameCodecTests::poiTrackerComputesWindowPoiAndMinPulse()
+{
+    // T_fft = 1024 / 312.5e6 = 3.2768 us
+    const double tFft = fftWindowDurationSeconds(1024U, 312.5e6);
+    QVERIFY(std::abs(tFft - 3.2768e-6) < 1.0e-10);
+    // 0% overlap -> 2 * T_fft = 6.5536 us; 50% -> 1.5 * T_fft; 75% -> 1.25 * T_fft
+    QVERIFY(std::abs(minFullAmplitudePulseSeconds(1024U, 312.5e6, 0U) - 2.0 * tFft) < 1.0e-10);
+    QVERIFY(std::abs(minFullAmplitudePulseSeconds(1024U, 312.5e6, 50U) - 1.5 * tFft) < 1.0e-10);
+    QVERIFY(std::abs(minFullAmplitudePulseSeconds(1024U, 312.5e6, 75U) - 1.25 * tFft) < 1.0e-10);
+
+    PoiTracker tracker;
+    // Frame 10 (baseline)
+    tracker.observe(10U, 1U, 1024U, 9765625.0, 80U, 75U, 0U);
+    QVERIFY(tracker.snapshot().valid);
+    QCOMPARE(tracker.snapshot().poiPercent, 100.0);
+
+    // Frame 15 (delta seq = 5 -> 400 FFTs, 0 gaps) -> POI = 100%
+    tracker.observe(15U, 1U, 1024U, 9765625.0, 80U, 75U, 0U);
+    QCOMPARE(tracker.snapshot().windowFftCount, std::uint64_t(400U));
+    QCOMPARE(tracker.snapshot().windowGapCount, std::uint64_t(0U));
+    QCOMPARE(tracker.snapshot().poiPercent, 100.0);
+
+    // Frame 20 (delta seq = 5 -> +400 FFTs, +200 gaps) -> total 800 FFT / 200 gap -> 80%
+    tracker.observe(20U, 1U, 1024U, 9765625.0, 80U, 75U, 200U);
+    QCOMPARE(tracker.snapshot().windowFftCount, std::uint64_t(800U));
+    QCOMPARE(tracker.snapshot().windowGapCount, std::uint64_t(200U));
+    QVERIFY(std::abs(tracker.snapshot().poiPercent - 80.0) < 1.0e-6);
+
+    // Epoch switch resets window cleanly
+    tracker.observe(21U, 2U, 1024U, 9765625.0, 80U, 50U, 200U);
+    QCOMPARE(tracker.snapshot().windowFftCount, std::uint64_t(0U));
+    QCOMPARE(tracker.snapshot().windowGapCount, std::uint64_t(0U));
+    QCOMPARE(tracker.snapshot().poiPercent, 100.0);
+}
+
+void FrameCodecTests::plRegisterMapWritesOverlapModeAndReadsFftCount()
+{
+    std::array<std::uint32_t, 2048U> memory {};
+    PlRegisterMap registers;
+    QVERIFY(registers.attachMemoryForTest(memory.data(), memory.size()));
+
+    PlConfig cfg;
+    cfg.overlapMode = kPlOverlapMode50;
+    QVERIFY(registers.writeConfig(cfg));
+    QCOMPARE(memory[kPlRegOverlapMode / 4U], std::uint32_t(kPlOverlapMode50));
+
+    const PlConfig readBack = registers.readConfig();
+    QCOMPARE(readBack.overlapMode, kPlOverlapMode50);
 }
 
 } // namespace rtsa

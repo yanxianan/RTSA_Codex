@@ -44,6 +44,7 @@ PlConfig makePlConfig(const DmaSourceConfig& config)
     plConfig.cicTrunc = config.cicTrunc;
     plConfig.hbLevel = config.hbLevel;
     plConfig.maxHoldFrames = config.maxHoldFrames;
+    plConfig.overlapMode = config.overlapMode;
     plConfig.ddsFrequencyHz = config.ddsFrequencyHz;
     // Keep the hardware NCO and the frame-header centre frequency in lockstep
     // even if a caller only updates centerFrequencyHz.  In DDS mode the centre
@@ -365,7 +366,8 @@ void DmaSpectrumSource::run()
 
     __u32 requestedFrameBytes = config.frameBytes;
     if (requestedFrameBytes == 0U) {
-        requestedFrameBytes = static_cast<__u32>(64U + config.binCount * 2U);
+        requestedFrameBytes = static_cast<__u32>(
+            kSpectrumFrameHeaderBytesV2 + config.binCount * 2U);
     }
     if (::ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &requestedFrameBytes) < 0) {
         const QString errStr = QString::fromLocal8Bit(strerror(errno));

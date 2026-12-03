@@ -17,7 +17,9 @@ namespace rtsa {
 struct DmaSourceConfig {
     QString devicePath = QStringLiteral("/dev/rtsa_dma");
     std::size_t binCount = 1024;
-    std::uint32_t frameBytes = 64U + 1024U * 2U;
+    // V2 1024-bin frame = 80 B header + 2048 B payload = 2128 B.
+    // Still safely receives V1 2112 B frames because AXI DMA terminates on TLAST.
+    std::uint32_t frameBytes = 80U + 1024U * 2U;
     std::uint64_t hardwareSpanHz = 9765625U;
     double centerFrequencyHz = 1.0e9;
     double spanHz = 200.0e6;
@@ -35,6 +37,8 @@ struct DmaSourceConfig {
     std::uint8_t windowType = 4U;              // Blackman-Harris
     std::int32_t calibrationOffsetQ16_16 = -12451840; // -190.0 dB
     std::uint16_t configEpoch = 1U;
+    // P2 overlap mode: 0=Auto, 1=0%, 2=50%, 3=75%.
+    std::uint8_t overlapMode = 0U;
 };
 
 class DmaSpectrumSource final : public ISpectrumSource {

@@ -336,6 +336,8 @@ bool PlRegisterMap::writeConfig(const PlConfig& config) noexcept
     ok = writeRegister(kPlRegHbLevel, hbLevel) && ok;
     ok = writeRegister(kPlRegMaxHoldFrames,
                        static_cast<std::uint32_t>(config.maxHoldFrames)) && ok;
+    ok = writeRegister(kPlRegOverlapMode,
+                       static_cast<std::uint32_t>(config.overlapMode & 0x03U)) && ok;
 
     // Flush posted UIO writes before the commit snapshot. The read also turns
     // a failed staging transaction into a visible error instead of committing
@@ -395,6 +397,8 @@ PlConfig PlRegisterMap::readConfig() const noexcept
     config.ncoFrequencyWord =
         static_cast<std::uint64_t>(read(kPlRegNcoWordLow))
         | (static_cast<std::uint64_t>(read(kPlRegNcoWordHigh)) << 32U);
+    config.overlapMode =
+        static_cast<std::uint8_t>(read(kPlRegOverlapMode) & 0x03U);
     const std::uint32_t phaseStep =
         (read(kPlRegDdsPhaseHigh) << 16U)
         | (read(kPlRegDdsPhaseLow) & 0xFFFFU);
@@ -438,11 +442,14 @@ PlRegisterMap::Diagnostics PlRegisterMap::readDiagnostics() const noexcept
     Diagnostics diagnostics;
     std::uint32_t drops = 0U;
     std::uint32_t status = 0U;
+    std::uint32_t fftCount = 0U;
     if (!readRegister(kPlRegFrameDropCount, drops)
         || !readRegister(kPlRegDataPathStatus, status)) {
         return diagnostics;
     }
+    readRegister(kPlRegFftCount, fftCount);
     diagnostics.frameDropCount = drops;
+    diagnostics.fftCount = fftCount;
     diagnostics.fftFifoOverflow = (status & 0x1U) != 0U;
     diagnostics.rfdcValidMismatch = (status & 0x2U) != 0U;
     diagnostics.valid = true;

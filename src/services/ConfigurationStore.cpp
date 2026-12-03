@@ -111,6 +111,7 @@ bool AppSettings::isValid() const noexcept
         && isSupportedBinCount(binCount)
         && (dmaCicRate == 1 || (dmaCicRate >= 4 && dmaCicRate <= 8192))
         && dmaHbLevel >= 0 && dmaHbLevel <= 6
+        && dmaOverlapMode >= 0 && dmaOverlapMode <= 3
         && std::isfinite(sourceFrameRate)
         && sourceFrameRate >= 1.0 && sourceFrameRate <= 1000.0
         && std::isfinite(noiseFloorDbfs)
@@ -202,6 +203,8 @@ SettingsLoadResult ConfigurationStore::load(QSettings& storage)
                    defaults.dmaCicRate, candidate.dmaCicRate)
         && readInt(storage, QStringLiteral("dmaHbLevel"),
                    defaults.dmaHbLevel, candidate.dmaHbLevel)
+        && readInt(storage, QStringLiteral("dmaOverlapMode"),
+                   defaults.dmaOverlapMode, candidate.dmaOverlapMode)
         && readDouble(storage, QStringLiteral("sourceFrameRate"),
                       defaults.sourceFrameRate, candidate.sourceFrameRate)
         && readBool(storage, QStringLiteral("unthrottled"),
@@ -314,6 +317,7 @@ SettingsSaveResult ConfigurationStore::save(QSettings& storage,
     storage.setValue(QStringLiteral("binCount"), settings.binCount);
     storage.setValue(QStringLiteral("dmaCicRate"), settings.dmaCicRate);
     storage.setValue(QStringLiteral("dmaHbLevel"), settings.dmaHbLevel);
+    storage.setValue(QStringLiteral("dmaOverlapMode"), settings.dmaOverlapMode);
     storage.setValue(QStringLiteral("sourceFrameRate"), settings.sourceFrameRate);
     storage.setValue(QStringLiteral("unthrottled"), settings.unthrottled);
     storage.setValue(QStringLiteral("noiseFloorDbfs"), settings.noiseFloorDbfs);

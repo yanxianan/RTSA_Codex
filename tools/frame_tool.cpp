@@ -108,6 +108,7 @@ void writeLe64(std::uint8_t* out, const std::uint64_t value)
 }
 
 struct FrameSpec {
+    std::uint16_t version = rtsa::kSpectrumFrameVersionV1;
     std::uint32_t binCount = 1024U;
     std::uint64_t sequence = 1U;
     std::uint64_t timestampTicks = 0U;
@@ -121,6 +122,10 @@ struct FrameSpec {
     std::uint8_t unit = 0U;
     std::uint16_t configEpoch = 1U;
     std::uint32_t flags = 0U;
+    // V2 extension fields
+    std::uint32_t fftCount = 80U;
+    std::uint16_t overlapPercent = 75U;
+    std::uint32_t gapCount = 0U;
     float floorDbfs = -110.0F;
     float toneDbfs = -20.0F;
     std::uint32_t toneBin = 300U;
@@ -130,12 +135,14 @@ struct FrameSpec {
 
 std::vector<std::uint8_t> buildFrame(const FrameSpec& spec)
 {
-    const std::size_t frameBytes = rtsa::spectrumFrameBytes(spec.binCount, spec.dataFormat);
+    const std::uint16_t headerBytes = rtsa::spectrumFrameHeaderBytesForVersion(spec.version);
+    const std::size_t frameBytes =
+        rtsa::spectrumFrameBytesForVersion(spec.binCount, spec.dataFormat, spec.version);
     std::vector<std::uint8_t> frame(frameBytes, 0U);
 
     writeLe32(frame.data() + 0x00U, spec.corruptMagic ? 0U : rtsa::kSpectrumFrameMagic);
-    writeLe16(frame.data() + 0x04U, rtsa::kSpectrumFrameVersion);
-    writeLe16(frame.data() + 0x06U, rtsa::kSpectrumFrameHeaderBytes);
+    writeLe16(frame.data() + 0x04U, spec.version);
+    writeLe16(frame.data() + 0x06U, headerBytes);
     writeLe32(frame.data() + 0x08U, static_cast<std::uint32_t>(frameBytes));
     writeLe32(frame.data() + 0x0CU, spec.flags);
     writeLe64(frame.data() + 0x10U, spec.sequence);
@@ -160,7 +167,9 @@ std::vector<std::uint8_t> buildFrame(const FrameSpec& spec)
     };
 
     const double toneSigma = std::max(1.0, static_cast<double>(spec.toneWidthBins));
-    auto* payload = reinterpret_cast<std::int16_t*>(frame.data() + rtsa::kSpectrumFrameHeaderBytes);
+    auto* payload = reinterpret_cast<std::int16_t*>(frame.data() + headerBytes);
+    std::int16_t peakRaw = -32768;
+    std::uint16_t peakBin = 0U;
     for (std::uint32_t bin = 0; bin < spec.binCount; ++bin) {
         float dbfs = spec.floorDbfs + (nextNoise() - 0.5F) * 1.5F;
         const double distance = (static_cast<double>(bin) - static_cast<double>(spec.toneBin))
@@ -175,7 +184,21 @@ std::vector<std::uint8_t> buildFrame(const FrameSpec& spec)
             static_cast<float>(spec.calibrationOffsetQ16_16) / 65536.0F
             + static_cast<float>(rtsa::normalizationOffsetDb(spec.binCount, spec.windowType));
         const float raw = (dbfs - totalOffset) / 0.01F;
-        payload[bin] = static_cast<std::int16_t>(std::lround(raw));
+        const auto quantized = static_cast<std::int16_t>(std::lround(raw));
+        payload[bin] = quantized;
+        if (bin == 0U || quantized > peakRaw) {
+            peakRaw = quantized;
+            peakBin = static_cast<std::uint16_t>(bin);
+        }
+    }
+
+    if (spec.version == rtsa::kSpectrumFrameVersionV2) {
+        writeLe32(frame.data() + 0x40U, spec.fftCount);
+        writeLe16(frame.data() + 0x44U, spec.overlapPercent);
+        writeLe16(frame.data() + 0x46U, peakBin);
+        writeLe32(frame.data() + 0x48U, spec.gapCount);
+        writeLe16(frame.data() + 0x4CU, static_cast<std::uint16_t>(peakRaw));
+        writeLe16(frame.data() + 0x4EU, 0U);
     }
     return frame;
 }
@@ -821,8 +844,32 @@ int runSelftest()
         }
     }
 
+    // 6. V2 frame header with 80 B header, overlap, gap_count and hardware peak.
+    {
+        FrameSpec spec;
+        spec.version = rtsa::kSpectrumFrameVersionV2;
+        spec.binCount = 1024U;
+        spec.fftCount = 80U;
+        spec.overlapPercent = 50U;
+        spec.gapCount = 12U;
+        spec.toneBin = 200U;
+        const auto frame = buildFrame(spec);
+        check(frame.size() == 2128U, "V2 1024-bin frame is 2128 bytes");
+        const Analysis analysis = analyzeBuffer(frame, 0U);
+        check(analysis.records.size() == 1U && analysis.records[0].ok,
+              "V2 frame parsed cleanly");
+        if (!analysis.records.empty()) {
+            const auto& h = analysis.records[0].header;
+            check(h.hasV2Extension && h.version == 2U && h.headerBytes == 80U,
+                  "V2 header fields populated");
+            check(h.fftCount == 80U && h.overlapPercent == 50U && h.gapCount == 12U,
+                  "V2 realtime counters round-trip");
+            check(h.peakBin == 200U, "V2 hardware peak_bin matches tone");
+        }
+    }
+
     if (failures == 0) {
-        std::printf("selftest: OK (5 groups)\n");
+        std::printf("selftest: OK (6 groups)\n");
         return 0;
     }
     std::printf("selftest: %d failure(s)\n", failures);

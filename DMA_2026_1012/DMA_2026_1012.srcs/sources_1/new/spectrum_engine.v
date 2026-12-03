@@ -31,6 +31,7 @@ module spectrum_engine #(
     input  wire [7:0]   cic_trunc_cfg,
     input  wire [2:0]   hb_level,
     input  wire [15:0]  max_hold_frames_cfg,
+    input  wire [1:0]   overlap_mode_cfg,
     input  wire         cic_cfg_valid,
     output wire         cic_cfg_busy,
     input  wire         config_datapath_reset,
@@ -88,11 +89,16 @@ module spectrum_engine #(
     output wire [63:0]  m_axis_data_tdata,
     output wire         m_axis_data_tvalid,
     output wire         m_axis_data_tlast,
+    output wire [15:0]  m_frame_fft_count,
+    output wire [15:0]  m_frame_peak_bin,
+    output wire [63:0]  m_frame_peak_data,
+    output wire [15:0]  effective_overlap_percent,
 
     // 数据通路丢帧与溢出计数，供PS通过寄存器读取。
     output wire [31:0]  status_frame_drop_count,
     output wire         status_fft_overflow,
-    output wire         status_rfdc_mismatch
+    output wire         status_rfdc_mismatch,
+    output wire [31:0]  status_fft_count
 );
 
 localparam [3:0] MODE_IDLE = 4'd0;
@@ -139,12 +145,47 @@ wire        dec_valid;
 
 (* mark_debug = "true" *) wire rfdc_valid_mismatch;
 
-// CIC=1 is the wideband bypass mode. At 312.5/156.25 MSPS the frame
-// controller cannot read a full 1024-point frame and also start a new
-// 75%-overlap frame every 256 samples, so use 0% overlap in bypass mode.
-// Narrowband keeps the original 768-sample overlap.
-wire [15:0] overlap_ratio_cfg =
-    (cic_rate_cfg == 16'd1) ? 16'd0 : 16'd768;
+// Overlap selection with hardware throughput guard:
+//   overlap_mode_cfg: 0=Auto, 1=0%, 2=50%, 3=75%
+//   - CIC=1, HB=0 (312.5 MSPS): 1 sample/clk -> max 0% overlap (hop = 1024)
+//   - CIC=1, HB=1 (156.25 MSPS): 1 sample/2 clks -> max 50% overlap (hop = 512)
+//   - total decimation >= 4 (<= 78.125 MSPS): 0% / 50% / 75% all lossless
+reg [15:0] overlap_ratio_cfg;
+reg [15:0] effective_overlap_pct_r;
+
+always @(*) begin
+    if ((cic_rate_cfg == 16'd1) && (hb_level == 3'd0)) begin
+        overlap_ratio_cfg       = 16'd0;
+        effective_overlap_pct_r = 16'd0;
+    end else if ((cic_rate_cfg == 16'd1) && (hb_level == 3'd1)) begin
+        if (overlap_mode_cfg == 2'd1) begin
+            overlap_ratio_cfg       = 16'd0;
+            effective_overlap_pct_r = 16'd0;
+        end else begin
+            // Auto (0), 50% (2), or clamped 75% (3) -> 50%
+            overlap_ratio_cfg       = 16'd512;
+            effective_overlap_pct_r = 16'd50;
+        end
+    end else begin
+        case (overlap_mode_cfg)
+            2'd1: begin
+                overlap_ratio_cfg       = 16'd0;
+                effective_overlap_pct_r = 16'd0;
+            end
+            2'd2: begin
+                overlap_ratio_cfg       = 16'd512;
+                effective_overlap_pct_r = 16'd50;
+            end
+            default: begin
+                // Auto (0) and 75% (3)
+                overlap_ratio_cfg       = 16'd768;
+                effective_overlap_pct_r = 16'd75;
+            end
+        endcase
+    end
+end
+
+assign effective_overlap_percent = effective_overlap_pct_r;
 
 dec_module u_dec_module (
     .clk                 (r_clk),
@@ -208,6 +249,10 @@ overlap_fft_module u_overlap_fft_module (
     .m_axis_data_tdata        (m_axis_data_tdata),
     .m_axis_data_tvalid       (m_axis_data_tvalid),
     .m_axis_data_tlast        (m_axis_data_tlast),
+    .m_frame_fft_count        (m_frame_fft_count),
+    .m_frame_peak_bin         (m_frame_peak_bin),
+    .m_frame_peak_data        (m_frame_peak_data),
+    .total_fft_count          (status_fft_count),
 
     .fft_raw_tdata            (fft_raw_tdata),
     .fft_raw_tvalid           (fft_raw_tvalid),

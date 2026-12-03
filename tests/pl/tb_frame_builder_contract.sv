@@ -30,7 +30,7 @@ reg rst = 1'b1;
 always #5 clk = ~clk;
 
 localparam integer BIN_COUNT   = 1024;
-localparam integer FRAME_BEATS = 8 + BIN_COUNT / 4;   // 264
+localparam integer FRAME_BEATS = 10 + BIN_COUNT / 4;  // 266 (80 B V2 header)
 localparam [31:0]  MAGIC       = 32'h52545341;
 localparam [31:0]  CAL_DEFAULT = -32'sd12451840;
 
@@ -128,6 +128,8 @@ pl_config_latch u_latch (
     .shadow_cic_trunc(shadow_cic_trunc),
     .shadow_hb_level(shadow_hb_level),
     .shadow_max_hold_frames(shadow_max_hold),
+    .shadow_nco_word(48'h570A_3D70_A3D7),
+    .shadow_overlap_mode(2'd0),
     .active_center_freq_hz(active_center),
     .active_span_hz(active_span),
     .active_trace_mode(active_trace),
@@ -159,6 +161,11 @@ spectrum_frame_builder u_builder (
     .cfg_cal_offset_q16_16(active_cal),
     .cfg_config_epoch(active_epoch),
     .cfg_hold(cfg_hold),
+    .cfg_overlap_percent(16'd75),
+    .cfg_gap_count(32'd7),
+    .s_frame_fft_count(16'd80),
+    .s_frame_peak_bin(16'd157),
+    .s_frame_peak_data({32'sd0, 32'sh00100000}),
     .s_axis_tdata(s_tdata),
     .s_axis_tvalid(s_tvalid),
     .s_axis_tready(s_tready),
@@ -208,14 +215,14 @@ endtask
 // ---------------------------------------------------------------------------
 // Output checker
 // ---------------------------------------------------------------------------
-reg [63:0] header_words [0:7];
+reg [63:0] header_words [0:9];
 integer out_beat = 0;
 integer frames_done = 0;
 integer payload_nonzero = 0;
 
 always @(posedge clk) begin
     if (!rst && m_tvalid && m_tready) begin
-        if (out_beat < 8) begin
+        if (out_beat < 10) begin
             header_words[out_beat] = m_tdata;
         end else if (m_tdata !== 64'd0) begin
             payload_nonzero = payload_nonzero + 1;
@@ -270,14 +277,18 @@ task automatic check_header(input [15:0] expected_epoch,
                             input [63:0] expected_center,
                             input [63:0] expected_sequence);
     begin
-        check_equal64(header_words[0], {16'd64, 16'd1, MAGIC}, "header word 0 (magic/version/len)");
-        check_equal64(header_words[1], {32'h0000_0101, 32'd2112}, "header word 1 (flags/frame_bytes)");
+        check_equal64(header_words[0], {16'd80, 16'd2, MAGIC}, "header word 0 (magic/version/len)");
+        check_equal64(header_words[1], {32'h0000_0101, 32'd2128}, "header word 1 (flags/frame_bytes)");
         check_equal64(header_words[2], expected_sequence, "header word 2 (sequence)");
         check_equal64(header_words[4], expected_center, "header word 4 (center)");
         check_equal64(header_words[5], 64'd9_765_625, "header word 5 (span)");
         check_equal64(header_words[6], {8'd4, 16'd80, 8'd1, 32'd1024}, "header word 6 (window/accum/trace/bins)");
         check_equal64(header_words[7], {expected_epoch, 8'd0, 8'd0, CAL_DEFAULT},
                       "header word 7 (epoch/unit/format/cal)");
+        check_equal64(header_words[8], {16'd157, 16'd75, 32'd80},
+                      "header word 8 (peak_bin/overlap/fft_count)");
+        check_equal64({32'd0, header_words[9][31:0]}, 64'd7,
+                      "header word 9 low (gap_count)");
     end
 endtask
 

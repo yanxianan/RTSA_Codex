@@ -486,6 +486,13 @@ void MainWindowTests::dmaHardwareControlsConfigureSource()
     QVERIFY(QMetaObject::invokeMethod(&window,
                                       "applyNonFrequencySourceConfiguration"));
 
+    auto* overlapMode = window.findChild<QComboBox*>(QStringLiteral("overlapMode"));
+    auto* realtimePoi = window.findChild<QLabel*>(QStringLiteral("realtimePoiLabel"));
+    QVERIFY(overlapMode && realtimePoi);
+    const int ovl50Index = overlapMode->findData(2);
+    QVERIFY(ovl50Index >= 0);
+    overlapMode->setCurrentIndex(ovl50Index);
+
     const DmaSourceConfig applied = sourceObserver->configuration();
     QCOMPARE(applied.dmaMode, std::uint8_t(2U));
     QCOMPARE(applied.cicRate, std::uint16_t(4U));
@@ -493,12 +500,14 @@ void MainWindowTests::dmaHardwareControlsConfigureSource()
     QCOMPARE(applied.hbLevel, std::uint8_t(0U));
     QCOMPARE(applied.maxHoldFrames, std::uint16_t(32U));
     QCOMPARE(applied.accumulationFrames, std::uint16_t(32U));
+    QCOMPARE(applied.overlapMode, std::uint8_t(2U));
     QCOMPARE(applied.binCount, std::size_t(1024U));
-    QCOMPARE(applied.frameBytes, std::uint32_t(2112U));
+    QCOMPARE(applied.frameBytes, std::uint32_t(2128U));
     QCOMPARE(applied.hardwareSpanHz, std::uint64_t(78'125'000ULL));
     QVERIFY(sampleRate->text().contains(QStringLiteral("78.125 MHz")));
+    QVERIFY(realtimePoi->text().contains(QStringLiteral("50%")));
 
-    // CIC=1 is the wideband bypass: 312.5 MSPS / 2^HB.
+    // CIC=1 is the wideband bypass: 312.5 MSPS / 2^HB (clamped to 0% overlap).
     cicRate->setValue(1);
     hbLevel->setValue(0);
     maxHold->setValue(32);
@@ -509,6 +518,7 @@ void MainWindowTests::dmaHardwareControlsConfigureSource()
     QCOMPARE(appliedWide.hbLevel, std::uint8_t(0U));
     QCOMPARE(appliedWide.hardwareSpanHz, std::uint64_t(312'500'000ULL));
     QVERIFY(sampleRate->text().contains(QStringLiteral("312.5 MHz")));
+    QVERIFY(realtimePoi->text().contains(QStringLiteral("0%")));
     QVERIFY(!cicTrunc->isEnabled());
 
     const int ddsIndex = mode->findData(1);

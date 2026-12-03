@@ -149,6 +149,7 @@ wire [15:0] cfg_accum_frames;
 wire [7:0]  cfg_window_type;
 wire [31:0] cfg_cal_offset_q16_16;
 wire [15:0] cfg_config_epoch;
+wire [1:0]  cfg_overlap_mode;
 
 // Frame-synchronized active configuration. The PS-visible wires above are
 // shadow values; only pl_config_latch drives the live datapath.
@@ -160,6 +161,7 @@ wire [7:0]  active_cic_trunc_cfg;
 wire        active_cic_cfg_valid;
 wire [2:0]  active_hb_level;
 wire [15:0] active_max_hold_frames_cfg;
+wire [1:0]  active_overlap_mode;
 wire [63:0] active_cfg_center_freq_hz;
 wire [63:0] active_cfg_span_hz;
 wire [7:0]  active_cfg_trace_mode;
@@ -191,10 +193,17 @@ wire [63:0] trigger_power;
 wire [63:0] trigger_threshold;
 wire [31:0] captured_sample_num;
 
-// 数据通路健康状态，映射到0x4E/0x4F只读寄存器。
+// 数据通路健康状态，映射到0x4E/0x4F/0x50只读寄存器。
 wire [31:0] status_frame_drop_count;
 wire        status_fft_overflow;
 wire        status_rfdc_mismatch;
+wire [31:0] status_fft_count;
+
+// P2 逐帧实时元数据（来自 spectrum_engine / fft_max_hold）。
+wire [15:0] spectrum_frame_fft_count;
+wire [15:0] spectrum_frame_peak_bin;
+wire [63:0] spectrum_frame_peak_data;
+wire [15:0] effective_overlap_percent;
 
 // -----------------------------------------------------------------------------
 // 实时频谱和触发时域数据的两路AXI4-Stream接口。
@@ -242,6 +251,7 @@ reg_ctrl u_reg_ctrl (
     .status_frame_drop_count(status_frame_drop_count),
     .status_fft_overflow    (status_fft_overflow),
     .status_rfdc_mismatch   (status_rfdc_mismatch),
+    .status_fft_count       (status_fft_count),
 
     .reg_clk                (reg_clk),
     .reg_addr               (reg_addr),
@@ -277,6 +287,7 @@ reg_ctrl u_reg_ctrl (
     .cfg_window_type        (cfg_window_type),
     .cfg_cal_offset_q16_16  (cfg_cal_offset_q16_16),
     .cfg_config_epoch       (cfg_config_epoch),
+    .cfg_overlap_mode       (cfg_overlap_mode),
     .config_commit_pulse    (config_commit_pulse)
 );
 
@@ -307,6 +318,7 @@ pl_config_latch u_pl_config_latch (
     .shadow_hb_level            (hb_level),
     .shadow_max_hold_frames     (max_hold_frames_cfg),
     .shadow_nco_word            (cfg_nco_word),
+    .shadow_overlap_mode        (cfg_overlap_mode),
 
     .active_center_freq_hz      (active_cfg_center_freq_hz),
     .active_span_hz             (active_cfg_span_hz),
@@ -322,6 +334,7 @@ pl_config_latch u_pl_config_latch (
     .active_hb_level            (active_hb_level),
     .active_max_hold_frames     (active_max_hold_frames_cfg),
     .active_nco_word            (active_nco_word),
+    .active_overlap_mode        (active_overlap_mode),
 
     .cfg_hold                   (active_cfg_hold),
     .datapath_reset             (active_datapath_reset),
@@ -348,6 +361,7 @@ spectrum_engine u_spectrum_engine (
     .cic_trunc_cfg             (active_cic_trunc_cfg),
     .hb_level                  (active_hb_level),
     .max_hold_frames_cfg       (active_max_hold_frames_cfg),
+    .overlap_mode_cfg          (active_overlap_mode),
     .cic_cfg_valid             (active_cic_cfg_valid),
     .cic_cfg_busy              (cic_cfg_busy),
     .config_datapath_reset     (active_datapath_reset),
@@ -399,39 +413,49 @@ spectrum_engine u_spectrum_engine (
     .m_axis_data_tdata         (spectrum_axis_tdata),
     .m_axis_data_tvalid        (spectrum_axis_tvalid),
     .m_axis_data_tlast         (spectrum_axis_tlast),
+    .m_frame_fft_count         (spectrum_frame_fft_count),
+    .m_frame_peak_bin          (spectrum_frame_peak_bin),
+    .m_frame_peak_data         (spectrum_frame_peak_data),
+    .effective_overlap_percent (effective_overlap_percent),
 
     .status_frame_drop_count   (status_frame_drop_count),
     .status_fft_overflow       (status_fft_overflow),
-    .status_rfdc_mismatch      (status_rfdc_mismatch)
+    .status_rfdc_mismatch      (status_rfdc_mismatch),
+    .status_fft_count          (status_fft_count)
 );
 
 // -----------------------------------------------------------------------------
-// 频谱帧格式化：64 B header + int16 对数幅度 + TLAST
+// 频谱帧格式化：80 B V2 header + int16 对数幅度 + TLAST
 // -----------------------------------------------------------------------------
 spectrum_frame_builder #(
     .BIN_COUNT (1024)
 ) u_spectrum_frame_builder (
-    .clk            (logic_clk),
-    .rst            (!r_rst),
-    .cfg_center_freq_hz(active_cfg_center_freq_hz),
-    .cfg_span_hz(active_cfg_span_hz),
-    .cfg_trace_mode(active_cfg_trace_mode),
-    .cfg_accum_frames(active_cfg_accum_frames),
-    .cfg_window_type(active_cfg_window_type),
+    .clk                 (logic_clk),
+    .rst                 (!r_rst),
+    .cfg_center_freq_hz  (active_cfg_center_freq_hz),
+    .cfg_span_hz         (active_cfg_span_hz),
+    .cfg_trace_mode      (active_cfg_trace_mode),
+    .cfg_accum_frames    (active_cfg_accum_frames),
+    .cfg_window_type     (active_cfg_window_type),
     .cfg_cal_offset_q16_16(active_cfg_cal_offset_q16_16),
-    .cfg_config_epoch(active_cfg_config_epoch),
-    .cfg_hold       (active_cfg_hold),
-    .s_axis_tdata   (spectrum_axis_tdata),
-    .s_axis_tvalid  (spectrum_axis_tvalid),
-    .s_axis_tready  (spectrum_axis_tready),
-    .s_axis_tlast   (spectrum_axis_tlast),
-    .m_axis_tdata   (spectrum_frame_tdata),
-    .m_axis_tkeep   (spectrum_frame_tkeep),
-    .m_axis_tvalid  (spectrum_frame_tvalid),
-    .m_axis_tready  (spectrum_frame_tready),
-    .m_axis_tlast   (spectrum_frame_tlast),
-    .frame_idle     (frame_idle),
-    .frame_complete (frame_complete)
+    .cfg_config_epoch    (active_cfg_config_epoch),
+    .cfg_hold            (active_cfg_hold),
+    .cfg_overlap_percent (effective_overlap_percent),
+    .cfg_gap_count       (status_frame_drop_count),
+    .s_frame_fft_count   (spectrum_frame_fft_count),
+    .s_frame_peak_bin    (spectrum_frame_peak_bin),
+    .s_frame_peak_data   (spectrum_frame_peak_data),
+    .s_axis_tdata        (spectrum_axis_tdata),
+    .s_axis_tvalid       (spectrum_axis_tvalid),
+    .s_axis_tready       (spectrum_axis_tready),
+    .s_axis_tlast        (spectrum_axis_tlast),
+    .m_axis_tdata        (spectrum_frame_tdata),
+    .m_axis_tkeep        (spectrum_frame_tkeep),
+    .m_axis_tvalid       (spectrum_frame_tvalid),
+    .m_axis_tready       (spectrum_frame_tready),
+    .m_axis_tlast        (spectrum_frame_tlast),
+    .frame_idle          (frame_idle),
+    .frame_complete      (frame_complete)
 );
 
 // -----------------------------------------------------------------------------

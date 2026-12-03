@@ -38,10 +38,13 @@ inline constexpr std::uint32_t kPlRegNcoWordLow = 0x240U;
 inline constexpr std::uint32_t kPlRegNcoWordHigh = 0x244U;
 // Read-only: bit0 = update in flight, bit1 = handshake timeout.
 inline constexpr std::uint32_t kPlRegNcoStatus = 0x248U;
+// P2 overlap mode: 0=Auto, 1=0%, 2=50%, 3=75% (clamped by PL throughput guard).
+inline constexpr std::uint32_t kPlRegOverlapMode = 0x24CU;
 
 // Read-only data-path health counters.
 inline constexpr std::uint32_t kPlRegFrameDropCount = 0x138U;
 inline constexpr std::uint32_t kPlRegDataPathStatus = 0x13CU;
+inline constexpr std::uint32_t kPlRegFftCount = 0x140U;
 
 // Digital gain profile the -190 dB trim was estimated on.  The CIC has five
 // stages (gain R^5), so changing the rate or the truncation moves the datapath
@@ -80,6 +83,8 @@ struct PlConfig {
     // NCO word implied by centerFrequencyHz.  Defaults to 1.7 GHz so a PL that
     // has never been configured keeps the IP's original centre frequency.
     std::uint64_t ncoFrequencyWord = 95701492081623ULL;
+    // P2 overlap mode: 0=Auto, 1=0%, 2=50%, 3=75%.
+    std::uint8_t overlapMode = 0U;
 };
 
 // True when the digital gain matches the profile the dBFS trim was estimated
@@ -121,6 +126,7 @@ public:
     // start (whole-frame admission failed) and sticky overflow/skew flags.
     struct Diagnostics {
         std::uint32_t frameDropCount = 0U;
+        std::uint32_t fftCount = 0U;
         bool fftFifoOverflow = false;
         bool rfdcValidMismatch = false;
         bool valid = false;

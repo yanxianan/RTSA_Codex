@@ -14,6 +14,8 @@ add_library(rtsa_core STATIC
     core/NcoFrequency.h
     core/PlRegisterMap.cpp
     core/PlRegisterMap.h
+    core/RealtimeMetrics.cpp
+    core/RealtimeMetrics.h
     core/SpectrumFrame.h
     core/SpectrumFrameCodec.cpp
     core/SpectrumFrameCodec.h

@@ -10,7 +10,11 @@ namespace rtsa {
 
 inline constexpr std::uint32_t kSpectrumFrameMagic = 0x52545341U;
 inline constexpr std::uint16_t kSpectrumFrameVersion = 1U;
+inline constexpr std::uint16_t kSpectrumFrameVersionV1 = 1U;
+inline constexpr std::uint16_t kSpectrumFrameVersionV2 = 2U;
 inline constexpr std::uint16_t kSpectrumFrameHeaderBytes = 64U;
+inline constexpr std::uint16_t kSpectrumFrameHeaderBytesV1 = 64U;
+inline constexpr std::uint16_t kSpectrumFrameHeaderBytesV2 = 80U;
 
 enum class SpectrumDataFormat : std::uint8_t {
     Int16LogDb001 = 0,
@@ -52,6 +56,15 @@ struct SpectrumFrameHeader {
     std::uint8_t unit = 0;
     std::uint16_t configEpoch = 0;
 
+    // V2 extension (bytes 0x40..0x4F, populated when version == 2).
+    bool hasV2Extension = false;
+    std::uint32_t fftCount = 0;
+    std::uint16_t overlapPercent = 0;
+    std::uint16_t peakBin = 0;
+    std::uint32_t gapCount = 0;
+    std::int16_t peakLogDb001 = 0;
+    std::uint16_t reservedV2 = 0;
+
     bool fftShift() const noexcept { return (flags & (1U << 3U)) != 0U; }
     bool calibrated() const noexcept { return (flags & (1U << 2U)) != 0U; }
     bool iqCapture() const noexcept { return (flags & (1U << 5U)) != 0U; }
@@ -61,8 +74,12 @@ struct SpectrumFrameHeader {
 };
 
 std::size_t bytesPerSpectrumBin(std::uint8_t dataFormat) noexcept;
+std::uint16_t spectrumFrameHeaderBytesForVersion(std::uint16_t version) noexcept;
 std::size_t spectrumFrameBytes(std::uint32_t binCount,
                                std::uint8_t dataFormat) noexcept;
+std::size_t spectrumFrameBytesForVersion(std::uint32_t binCount,
+                                         std::uint8_t dataFormat,
+                                         std::uint16_t version) noexcept;
 bool isSupportedSpectrumBinCount(std::uint32_t binCount) noexcept;
 
 // Window types as carried in the V1 header's window_type field.

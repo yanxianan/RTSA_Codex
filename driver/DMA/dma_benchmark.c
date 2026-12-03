@@ -33,10 +33,12 @@
 
 #include "rtsa_dma_uapi.h"
 
-#define FRAME_MAGIC          0x52545341u
-#define FRAME_VERSION        1u
-#define FRAME_HEADER_BYTES   64u
-#define DEFAULT_FRAME_BYTES  2112u
+#define FRAME_MAGIC             0x52545341u
+#define FRAME_VERSION_V1        1u
+#define FRAME_VERSION_V2        2u
+#define FRAME_HEADER_BYTES_V1   64u
+#define FRAME_HEADER_BYTES_V2   80u
+#define DEFAULT_FRAME_BYTES     2128u
 
 static volatile sig_atomic_t g_running = 1;
 
@@ -85,11 +87,17 @@ struct frame_header {
     uint8_t unit;
     uint16_t epoch;
     int32_t cal_q16;
+    bool has_v2;
+    uint32_t fft_count;
+    uint16_t overlap_percent;
+    uint16_t peak_bin;
+    uint32_t gap_count;
+    int16_t peak_log_db001;
 };
 
 static bool parse_header(const uint8_t *buf, size_t bytes, struct frame_header *h)
 {
-    if (bytes < FRAME_HEADER_BYTES) {
+    if (bytes < FRAME_HEADER_BYTES_V1) {
         return false;
     }
     memset(h, 0, sizeof(*h));
@@ -108,6 +116,14 @@ static bool parse_header(const uint8_t *buf, size_t bytes, struct frame_header *
     h->data_format  = buf[0x3C];
     h->unit         = buf[0x3D];
     h->epoch        = rd16(buf + 0x3E);
+    if (h->version == FRAME_VERSION_V2 && bytes >= FRAME_HEADER_BYTES_V2) {
+        h->has_v2          = true;
+        h->fft_count       = rd32(buf + 0x40);
+        h->overlap_percent = rd16(buf + 0x44);
+        h->peak_bin        = rd16(buf + 0x46);
+        h->gap_count       = rd32(buf + 0x48);
+        h->peak_log_db001  = (int16_t)rd16(buf + 0x4C);
+    }
     return true;
 }
 
@@ -571,9 +587,9 @@ int main(int argc, char **argv)
                 ++st.short_frame;
             } else if (h.magic != FRAME_MAGIC) {
                 ++st.bad_magic;
-            } else if (h.version != FRAME_VERSION
-                       || h.header_bytes != FRAME_HEADER_BYTES
-                       || h.frame_bytes != FRAME_HEADER_BYTES + h.bin_count * 2u
+            } else if (!((h.version == FRAME_VERSION_V1 && h.header_bytes == FRAME_HEADER_BYTES_V1)
+                         || (h.version == FRAME_VERSION_V2 && h.header_bytes == FRAME_HEADER_BYTES_V2))
+                       || h.frame_bytes != (uint32_t)h.header_bytes + h.bin_count * 2u
                        || h.bin_count < 1024u || h.bin_count > 65536u
                        || (h.bin_count & (h.bin_count - 1u)) != 0u
                        || h.span_hz == 0u) {
@@ -589,7 +605,7 @@ int main(int argc, char **argv)
                 // that is not producing data: all-zero means the DMA never
                 // wrote the slot, all 0x8000 means the log-magnitude stage saw
                 // zero power.
-                const int16_t *bins = (const int16_t *)(slot + FRAME_HEADER_BYTES);
+                const int16_t *bins = (const int16_t *)(slot + h.header_bytes);
                 bool all_zero = true;
                 bool all_sentinel = true;
                 for (uint32_t i = 0; i < h.bin_count; ++i) {

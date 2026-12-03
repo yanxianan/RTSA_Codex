@@ -4,6 +4,7 @@
 #include "core/FrequencyMapper.h"
 #include "core/NcoFrequency.h"
 #include "core/PlRegisterMap.h"
+#include "core/RealtimeMetrics.h"
 #include "core/SpectrumFrameCodec.h"
 #include "core/SpectrumMeasurements.h"
 #include "plot/SpectrumPlotWidget.h"
@@ -98,6 +99,23 @@ constexpr std::array<QRgb, 4> kClassicThemeRgb = {
 
 // Fixed RFDC NCO used by ADC0/ADC1 slice 0 in the current bitstream.
 constexpr double kRfadcNcoCenterHz = 1.7e9;
+
+QString formatDuration(const double seconds)
+{
+    if (!std::isfinite(seconds) || seconds <= 0.0) {
+        return QStringLiteral("--");
+    }
+    if (seconds < 1.0e-6) {
+        return QStringLiteral("%1 ns").arg(seconds * 1.0e9, 0, 'f', 1);
+    }
+    if (seconds < 1.0e-3) {
+        return QStringLiteral("%1 µs").arg(seconds * 1.0e6, 0, 'f', 2);
+    }
+    if (seconds < 1.0) {
+        return QStringLiteral("%1 ms").arg(seconds * 1.0e3, 0, 'f', 2);
+    }
+    return QStringLiteral("%1 s").arg(seconds, 0, 'f', 3);
+}
 
 [[maybe_unused]] QString sourceStateText(const SourceState state)
 {
@@ -962,6 +980,8 @@ void MainWindow::refreshStatistics()
         fftSizeLabel_->setText(fftSizeCombo_->currentText());
     }
 
+    updateRealtimeLabels();
+
     if (statusMetricsLabel_) {
         QString modeTag;
         if (plot_->renderMode() == SpectrumPlotWidget::RenderMode::Direct) {
@@ -1093,6 +1113,10 @@ void MainWindow::configureSourceFromUi()
                 std::clamp(maxHoldFramesSpin_->value(), 1, 65535));
             cfg.accumulationFrames = cfg.maxHoldFrames;
         }
+        if (overlapModeCombo_) {
+            cfg.overlapMode = static_cast<std::uint8_t>(
+                std::clamp(overlapModeCombo_->currentData().toInt(), 0, 3));
+        }
         if (ddsFrequencySpin_) {
             cfg.ddsFrequencyHz = ddsFrequencySpin_->frequencyHz();
         }
@@ -1138,11 +1162,15 @@ void MainWindow::configureSourceFromUi()
             }
         }
         cfg.traceMode = 1U; // PL data path implements Max Hold.
-        cfg.frameBytes = 2112U;
+        cfg.frameBytes = static_cast<std::uint32_t>(spectrumFrameBytesForVersion(
+            static_cast<std::uint32_t>(cfg.binCount),
+            static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001),
+            kSpectrumFrameVersionV2));
         ++cfg.configEpoch;
         dmaSource->setConfiguration(cfg);
     }
     updateRbwLabel();
+    updateRealtimeLabels();
     refreshDisplay();
 }
 
@@ -2984,6 +3012,18 @@ QWidget* MainWindow::buildSourceGroup()
         tr("RBW ≈ ENBW × Span / 频点数。当前 PL 固定 1024 点 FFT，"
            "Blackman-Harris 窗 ENBW≈2.0063；后续可变 FFT 落地后可独立设置 RBW。"));
 
+    realtimePoiLabel_ = new QLabel(QStringLiteral("--"), group);
+    realtimePoiLabel_->setObjectName(QStringLiteral("realtimePoiLabel"));
+    realtimePoiLabel_->setToolTip(
+        tr("当前生效的重叠率及 100% 满幅截获概率（POI）最短脉宽："
+           "T_POI100 = (2 - 重叠率) × N / Span。"));
+
+    poiCaptureLabel_ = new QLabel(QStringLiteral("--"), group);
+    poiCaptureLabel_->setObjectName(QStringLiteral("poiCaptureLabel"));
+    poiCaptureLabel_->setToolTip(
+        tr("基于 V2 帧头内 FFT 累积数与 PL 丢帧计数的滑动窗口实测捕获率；"
+           "若发生下游阻塞丢帧，此值会实时下降并告警。"));
+
     advancedHardwareButton_ = new QPushButton(tr("高级硬件参数（工程模式）..."), group);
     advancedHardwareButton_->setObjectName(QStringLiteral("advancedHardwareButton"));
     advancedHardwareButton_->setToolTip(
@@ -3077,6 +3117,10 @@ QWidget* MainWindow::buildSourceGroup()
     spanPlanLabel_ = form->labelForField(spanPlanRow_);
     form->addRow(tr("显示频宽（Span）"), spanSpin_->createCompoundWidget(group));
     form->addRow(tr("分辨率带宽 (RBW)"), rbwLabel_);
+    form->addRow(tr("实时截获 (POI)"), realtimePoiLabel_);
+    realtimePoiRowLabel_ = form->labelForField(realtimePoiLabel_);
+    form->addRow(tr("实测捕获率"), poiCaptureLabel_);
+    poiCaptureRowLabel_ = form->labelForField(poiCaptureLabel_);
     form->addRow(tr("常用频宽"), quickSpanWidget_);
     quickSpanLabel_ = form->labelForField(quickSpanWidget_);
     form->addRow(tr("起始频率"), startFrequencySpin_->createCompoundWidget(group));
@@ -3139,6 +3183,16 @@ QWidget* MainWindow::buildHardwareGroup()
     maxHoldFramesSpin_->setKeyboardTracking(false);
     maxHoldFramesSpin_->setSuffix(tr(" 帧"));
 
+    overlapModeCombo_ = new QComboBox(group);
+    overlapModeCombo_->setObjectName(QStringLiteral("overlapMode"));
+    overlapModeCombo_->addItem(tr("自动（按带宽最大无损重叠）"), static_cast<int>(kPlOverlapModeAuto));
+    overlapModeCombo_->addItem(tr("0%（无重叠）"), static_cast<int>(kPlOverlapMode0));
+    overlapModeCombo_->addItem(tr("50%（512 点重叠）"), static_cast<int>(kPlOverlapMode50));
+    overlapModeCombo_->addItem(tr("75%（768 点重叠）"), static_cast<int>(kPlOverlapMode75));
+    overlapModeCombo_->setToolTip(
+        tr("写入 PL 寄存器 0x24C。312.5 MHz 硬件上限 0%，156.25 MHz 硬件上限 50%，"
+           "≤78.125 MHz 支持 0%/50%/75%；超出上限时由 PL 自动安全钳位并在帧头回传。"));
+
     ddsFrequencySpin_ = new FrequencySpinBox(group);
     ddsFrequencySpin_->setObjectName(QStringLiteral("ddsFrequencyMHz"));
     ddsFrequencySpin_->setFrequencyRangeHz(0.0, 625.0e6);
@@ -3166,6 +3220,7 @@ QWidget* MainWindow::buildHardwareGroup()
     form->addRow(tr("CIC 截位"), cicTruncSpin_);
     form->addRow(tr("HB 级数"), hbLevelSpin_);
     form->addRow(tr("Max Hold"), maxHoldFramesSpin_);
+    form->addRow(tr("FFT 重叠率"), overlapModeCombo_);
     form->addRow(tr("DDS 频率"), ddsFrequencySpin_->createCompoundWidget(group));
     form->addRow(tr("采样率 / Span"), hardwareSampleRateLabel_);
     form->addRow(note);
@@ -3720,6 +3775,9 @@ QWidget* MainWindow::buildTelemetryGroup()
     renderTimeLabel_->setObjectName(QStringLiteral("renderTime"));
     queueDepthLabel_ = new QLabel(QStringLiteral("0"), group);
     queueDepthLabel_->setObjectName(QStringLiteral("queueDepth"));
+    telemetryPoiLabel_ = new QLabel(QStringLiteral("--"), group);
+    telemetryPoiLabel_->setObjectName(QStringLiteral("telemetryPoi"));
+    telemetryPoiLabel_->setWordWrap(true);
     lastErrorLabel_ = new QLabel(tr("无"), group);
     lastErrorLabel_->setWordWrap(true);
 
@@ -3739,6 +3797,7 @@ QWidget* MainWindow::buildTelemetryGroup()
     form->addRow(tr("处理耗时"), processingTimeLabel_);
     form->addRow(tr("绘制耗时"), renderTimeLabel_);
     form->addRow(tr("处理队列深度"), queueDepthLabel_);
+    form->addRow(tr("实时性 / POI"), telemetryPoiLabel_);
     form->addRow(tr("最近错误"), lastErrorLabel_);
     return group;
 }
@@ -3837,6 +3896,13 @@ void MainWindow::connectUi()
     });
     connect(maxHoldFramesSpin_, qOverload<int>(&QSpinBox::valueChanged),
             this, &MainWindow::applyNonFrequencySourceConfiguration);
+    if (overlapModeCombo_) {
+        connect(overlapModeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) {
+            updateHardwareUiState();
+            applyNonFrequencySourceConfiguration();
+        });
+    }
     connect(ddsFrequencySpin_, &FrequencySpinBox::frequencyChanged,
             this, [this](double) { applyNonFrequencySourceConfiguration(); });
     connect(fftSizeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
@@ -3931,6 +3997,11 @@ void MainWindow::loadSettings()
         cicRateSpin_->setValue(settings.dmaCicRate);
         hbLevelSpin_->setValue(settings.dmaHbLevel);
     }
+    if (overlapModeCombo_) {
+        const QSignalBlocker overlapBlocker(overlapModeCombo_);
+        const int idx = overlapModeCombo_->findData(settings.dmaOverlapMode);
+        overlapModeCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
     sourceFrameRateSpin_->setValue(settings.sourceFrameRate);
     noiseFloorSpin_->setValue(settings.noiseFloorDbfs);
     if (simulationControl_) {
@@ -4020,6 +4091,9 @@ void MainWindow::saveSettings() const
     if (cicRateSpin_ && hbLevelSpin_) {
         settings.dmaCicRate = cicRateSpin_->value();
         settings.dmaHbLevel = hbLevelSpin_->value();
+    }
+    if (overlapModeCombo_) {
+        settings.dmaOverlapMode = overlapModeCombo_->currentData().toInt();
     }
     settings.sourceFrameRate = sourceFrameRateSpin_->value();
     settings.noiseFloorDbfs = noiseFloorSpin_->value();
@@ -4492,6 +4566,21 @@ void MainWindow::updateHardwareUiState()
             spin->setEnabled(isDma);
         }
     }
+    if (overlapModeCombo_) {
+        overlapModeCombo_->setEnabled(isDma);
+    }
+    if (realtimePoiLabel_) {
+        realtimePoiLabel_->setVisible(fixedGeometry);
+    }
+    if (realtimePoiRowLabel_) {
+        realtimePoiRowLabel_->setVisible(fixedGeometry);
+    }
+    if (poiCaptureLabel_) {
+        poiCaptureLabel_->setVisible(fixedGeometry);
+    }
+    if (poiCaptureRowLabel_) {
+        poiCaptureRowLabel_->setVisible(fixedGeometry);
+    }
     if (cicTruncSpin_) {
         cicTruncSpin_->setEnabled(
             isDma && (!cicRateSpin_ || cicRateSpin_->value() != 1));
@@ -4599,6 +4688,7 @@ void MainWindow::updateHardwareUiState()
 
     updateSpanPlanFromHardware();
     updateRbwLabel();
+    updateRealtimeLabels();
     syncMenuStates();
 }
 
@@ -4676,6 +4766,109 @@ void MainWindow::updateRbwLabel()
     const double rbwHz = spanHz / static_cast<double>(bins)
         * windowEnbwFactor(4);
     rbwLabel_->setText(tr("≈ %1").arg(formatFrequency(rbwHz)));
+}
+
+void MainWindow::updateRealtimeLabels()
+{
+    const bool isDma = dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr;
+    const bool isReplay = isReplaySource();
+    const PoiSnapshot poi = pipeline_.poiSnapshot();
+    const ConstSpectrumFramePtr latest = pipeline_.latest();
+
+    double spanHz = 0.0;
+    std::uint32_t binCount = 1024U;
+    std::uint16_t overlapPct = 0U;
+
+    if (poi.valid) {
+        overlapPct = poi.overlapPercent;
+        if (latest) {
+            spanHz = latest->metadata.spanHz;
+            binCount = latest->metadata.binCount;
+        }
+    } else if (isDma && cicRateSpin_ && hbLevelSpin_) {
+        const auto cic = static_cast<std::uint16_t>(cicRateSpin_->value());
+        const auto hb = static_cast<std::uint8_t>(hbLevelSpin_->value());
+        const auto mode = overlapModeCombo_
+            ? static_cast<std::uint8_t>(std::clamp(overlapModeCombo_->currentData().toInt(), 0, 3))
+            : kPlOverlapModeAuto;
+        spanHz = plDecimatedSampleRateHz(cic, hb);
+        binCount = 1024U;
+        overlapPct = effectiveOverlapPercent(cic, hb, mode);
+    } else if (isReplay && latest) {
+        spanHz = latest->metadata.spanHz;
+        binCount = latest->metadata.binCount;
+        overlapPct = latest->metadata.hasRealtimeMeta ? latest->metadata.overlapPercent : 0U;
+    }
+
+    const double minPulseSec = poi.valid
+        ? poi.minPulse100PoiSeconds
+        : minFullAmplitudePulseSeconds(binCount, spanHz, overlapPct);
+
+    if (realtimePoiLabel_) {
+        if (spanHz > 0.0 && binCount > 0U) {
+            realtimePoiLabel_->setText(
+                tr("%1% 重叠 · 100% POI ≥ %2")
+                    .arg(overlapPct)
+                    .arg(formatDuration(minPulseSec)));
+        } else {
+            realtimePoiLabel_->setText(QStringLiteral("--"));
+        }
+    }
+
+    if (poiCaptureLabel_) {
+        if (poi.valid) {
+            QString text;
+            QString color;
+            if (poi.windowGapCount == 0ULL) {
+                text = tr("%1%（无间隙，%2 FFT/帧）")
+                    .arg(poi.poiPercent, 0, 'f', 2)
+                    .arg(poi.fftCountPerFrame);
+                color = QStringLiteral("#00E5B0");
+            } else {
+                text = tr("%1%（窗口丢 %2 / 累计 %3）")
+                    .arg(poi.poiPercent, 0, 'f', 2)
+                    .arg(poi.windowGapCount)
+                    .arg(poi.totalGapCount);
+                color = (poi.poiPercent < 95.0)
+                    ? QStringLiteral("#F87171")
+                    : QStringLiteral("#F59E0B");
+            }
+            poiCaptureLabel_->setText(text);
+            poiCaptureLabel_->setStyleSheet(
+                QStringLiteral("color: %1; font-weight: 600;").arg(color));
+        } else if (latest && !latest->metadata.hasRealtimeMeta && (isDma || isReplay)) {
+            poiCaptureLabel_->setText(tr("V1 帧（无实时 POI 元数据）"));
+            poiCaptureLabel_->setStyleSheet(QStringLiteral("color: #94A3B8;"));
+        } else {
+            poiCaptureLabel_->setText(QStringLiteral("--"));
+            poiCaptureLabel_->setStyleSheet(QString());
+        }
+    }
+
+    if (telemetryPoiLabel_) {
+        if (poi.valid) {
+            QString detail = tr("POI %1% | 重叠 %2% | 100% 脉宽 ≥ %3 | 窗口 %4 FFT / %5 Gap（累计 %6）")
+                .arg(poi.poiPercent, 0, 'f', 2)
+                .arg(poi.overlapPercent)
+                .arg(formatDuration(poi.minPulse100PoiSeconds))
+                .arg(poi.windowFftCount)
+                .arg(poi.windowGapCount)
+                .arg(poi.totalGapCount);
+            if (latest && latest->metadata.hasRealtimeMeta) {
+                detail += tr(" | PL主峰 bin %1 (%2 dBFS)")
+                    .arg(latest->metadata.peakBin)
+                    .arg(latest->hardwarePeakDb(), 0, 'f', 2);
+            }
+            telemetryPoiLabel_->setText(detail);
+        } else if (isDma && spanHz > 0.0) {
+            telemetryPoiLabel_->setText(
+                tr("待采集 V2 帧 | 预期重叠 %1% | 100% POI ≥ %2")
+                    .arg(overlapPct)
+                    .arg(formatDuration(minPulseSec)));
+        } else {
+            telemetryPoiLabel_->setText(QStringLiteral("--"));
+        }
+    }
 }
 
 void MainWindow::handleSourceKindChanged(int index)

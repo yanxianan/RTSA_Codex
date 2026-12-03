@@ -45,15 +45,34 @@ std::size_t bytesPerSpectrumBin(const std::uint8_t dataFormat) noexcept
     }
 }
 
+std::uint16_t spectrumFrameHeaderBytesForVersion(const std::uint16_t version) noexcept
+{
+    switch (version) {
+    case kSpectrumFrameVersionV1:
+        return kSpectrumFrameHeaderBytesV1;
+    case kSpectrumFrameVersionV2:
+        return kSpectrumFrameHeaderBytesV2;
+    default:
+        return 0U;
+    }
+}
+
 std::size_t spectrumFrameBytes(const std::uint32_t binCount,
                                const std::uint8_t dataFormat) noexcept
 {
+    return spectrumFrameBytesForVersion(binCount, dataFormat, kSpectrumFrameVersionV1);
+}
+
+std::size_t spectrumFrameBytesForVersion(const std::uint32_t binCount,
+                                         const std::uint8_t dataFormat,
+                                         const std::uint16_t version) noexcept
+{
+    const std::size_t headerBytes = spectrumFrameHeaderBytesForVersion(version);
     const std::size_t bytesPerBin = bytesPerSpectrumBin(dataFormat);
-    if (bytesPerBin == 0U) {
+    if (headerBytes == 0U || bytesPerBin == 0U) {
         return 0U;
     }
-    return static_cast<std::size_t>(kSpectrumFrameHeaderBytes)
-        + static_cast<std::size_t>(binCount) * bytesPerBin;
+    return headerBytes + static_cast<std::size_t>(binCount) * bytesPerBin;
 }
 
 bool isSupportedSpectrumBinCount(const std::uint32_t binCount) noexcept
@@ -130,8 +149,9 @@ bool parseSpectrumFrameHeader(const std::uint8_t* data,
                               SpectrumFrameHeader& header,
                               SpectrumFrameParseError& error) noexcept
 {
+    header = SpectrumFrameHeader {};
     error = SpectrumFrameParseError::None;
-    if (data == nullptr || availableBytes < kSpectrumFrameHeaderBytes) {
+    if (data == nullptr || availableBytes < kSpectrumFrameHeaderBytesV1) {
         error = SpectrumFrameParseError::BufferTooSmall;
         return false;
     }
@@ -159,12 +179,18 @@ bool parseSpectrumFrameHeader(const std::uint8_t* data,
         error = SpectrumFrameParseError::BadMagic;
         return false;
     }
-    if (header.version != kSpectrumFrameVersion) {
+    const std::uint16_t expectedHeaderBytes =
+        spectrumFrameHeaderBytesForVersion(header.version);
+    if (expectedHeaderBytes == 0U) {
         error = SpectrumFrameParseError::BadVersion;
         return false;
     }
-    if (header.headerBytes != kSpectrumFrameHeaderBytes) {
+    if (header.headerBytes != expectedHeaderBytes) {
         error = SpectrumFrameParseError::BadHeaderBytes;
+        return false;
+    }
+    if (availableBytes < expectedHeaderBytes) {
+        error = SpectrumFrameParseError::BufferTooSmall;
         return false;
     }
     if (!isSupportedSpectrumBinCount(header.binCount)) {
@@ -176,7 +202,7 @@ bool parseSpectrumFrameHeader(const std::uint8_t* data,
         return false;
     }
     const std::size_t expectedFrameBytes =
-        spectrumFrameBytes(header.binCount, header.dataFormat);
+        spectrumFrameBytesForVersion(header.binCount, header.dataFormat, header.version);
     if (expectedFrameBytes == 0U) {
         error = SpectrumFrameParseError::UnsupportedDataFormat;
         return false;
@@ -184,6 +210,16 @@ bool parseSpectrumFrameHeader(const std::uint8_t* data,
     if (header.frameBytes != expectedFrameBytes) {
         error = SpectrumFrameParseError::BadFrameBytes;
         return false;
+    }
+
+    if (header.version == kSpectrumFrameVersionV2) {
+        header.hasV2Extension = true;
+        header.fftCount = readLe32(data + 0x40U);
+        header.overlapPercent = readLe16(data + 0x44U);
+        header.peakBin = readLe16(data + 0x46U);
+        header.gapCount = readLe32(data + 0x48U);
+        header.peakLogDb001 = static_cast<std::int16_t>(readLe16(data + 0x4CU));
+        header.reservedV2 = readLe16(data + 0x4EU);
     }
     return true;
 }
@@ -259,6 +295,29 @@ bool decodeFrame(const SpectrumFrameHeader& header,
         : header.unit == 2U ? AmplitudeUnit::Dbc
         : AmplitudeUnit::Dbfs;
     metadata.flags = header.flags;
+
+    if (header.hasV2Extension) {
+        metadata.hasRealtimeMeta = true;
+        metadata.fftCount = header.fftCount != 0U
+            ? header.fftCount
+            : static_cast<std::uint32_t>(metadata.accumulationFrames);
+        metadata.overlapPercent = header.overlapPercent;
+        metadata.gapCount = header.gapCount;
+        const std::uint32_t rawPeak =
+            header.binCount > 0U ? (header.peakBin % header.binCount) : 0U;
+        const std::uint32_t centeredPeak = (!header.fftShift() && header.binCount > 1U)
+            ? ((rawPeak + header.binCount / 2U) % header.binCount)
+            : rawPeak;
+        metadata.peakBin = static_cast<std::uint16_t>(centeredPeak);
+        metadata.peakLogDb001 = header.peakLogDb001;
+    } else {
+        metadata.hasRealtimeMeta = false;
+        metadata.fftCount = static_cast<std::uint32_t>(metadata.accumulationFrames);
+        metadata.overlapPercent = 0U;
+        metadata.gapCount = 0U;
+        metadata.peakBin = 0U;
+        metadata.peakLogDb001 = 0;
+    }
     return true;
 }
 

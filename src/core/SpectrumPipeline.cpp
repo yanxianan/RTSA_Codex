@@ -40,6 +40,16 @@ bool SpectrumPipeline::submit(const SpectrumFramePtr& frame)
 
     processed->metadata.publicationSequence =
         publishedFrames_.fetch_add(1, std::memory_order_relaxed) + 1U;
+    if (processed->metadata.hasRealtimeMeta) {
+        std::lock_guard<std::mutex> lock(poiMutex_);
+        poiTracker_.observe(processed->metadata.sequence,
+                            processed->metadata.configEpoch,
+                            processed->metadata.binCount,
+                            processed->metadata.spanHz,
+                            processed->metadata.fftCount,
+                            processed->metadata.overlapPercent,
+                            processed->metadata.gapCount);
+    }
     latestFrame_.publish(processed);
     recordDuration();
     return true;
@@ -78,10 +88,18 @@ PipelineStatistics SpectrumPipeline::statistics() const noexcept
     };
 }
 
+PoiSnapshot SpectrumPipeline::poiSnapshot() const noexcept
+{
+    std::lock_guard<std::mutex> lock(poiMutex_);
+    return poiTracker_.snapshot();
+}
+
 void SpectrumPipeline::clear()
 {
     latestFrame_.clear();
     traceProcessor_.reset();
+    std::lock_guard<std::mutex> lock(poiMutex_);
+    poiTracker_.reset();
 }
 
 } // namespace rtsa

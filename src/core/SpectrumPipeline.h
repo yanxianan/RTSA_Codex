@@ -1,10 +1,12 @@
 #pragma once
 
 #include "core/LatestFrameStore.h"
+#include "core/RealtimeMetrics.h"
 #include "core/TraceProcessor.h"
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 
 namespace rtsa {
 
@@ -27,11 +29,14 @@ public:
 
     ConstSpectrumFramePtr latest() const noexcept;
     PipelineStatistics statistics() const noexcept;
+    PoiSnapshot poiSnapshot() const noexcept;
     void clear();
 
 private:
     TraceProcessor traceProcessor_;
     LatestFrameStore latestFrame_;
+    mutable std::mutex poiMutex_;
+    PoiTracker poiTracker_;
     std::atomic<std::uint64_t> submittedFrames_ { 0 };
     std::atomic<std::uint64_t> publishedFrames_ { 0 };
     std::atomic<std::uint64_t> invalidFrames_ { 0 };

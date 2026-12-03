@@ -32,6 +32,10 @@ module overlap_fft_module (
     output wire [63:0]  m_axis_data_tdata,
     output wire         m_axis_data_tvalid,
     output wire         m_axis_data_tlast,
+    output wire [15:0]  m_frame_fft_count,
+    output wire [15:0]  m_frame_peak_bin,
+    output wire [63:0]  m_frame_peak_data,
+    output wire [31:0]  total_fft_count,
 
     // 最大保持之前的原始FFT流，仅用于后续触发判断和调试观察。
     output wire [63:0]  fft_raw_tdata,
@@ -120,17 +124,21 @@ xfft_1024 #(
 fft_max_hold #(
     .FFT_POINTS (1024)
 ) u_fft_max_hold (
-    .clk             (clk),
-    .rst             (!rst_n),
-    .s_axis_tdata    (fft_raw_tdata),
-    .s_axis_tvalid   (fft_raw_tvalid),
-    .s_axis_tready   (fft_raw_tready),
-    .s_axis_tlast    (fft_raw_tlast),
-    .hold_frames_cfg (max_hold_frames_cfg),
-    .m_axis_tdata    (m_axis_data_tdata),
-    .m_axis_tvalid   (m_axis_data_tvalid),
-    .m_axis_tready   (m_axis_data_tready),
-    .m_axis_tlast    (m_axis_data_tlast)
+    .clk               (clk),
+    .rst               (!rst_n),
+    .s_axis_tdata      (fft_raw_tdata),
+    .s_axis_tvalid     (fft_raw_tvalid),
+    .s_axis_tready     (fft_raw_tready),
+    .s_axis_tlast      (fft_raw_tlast),
+    .hold_frames_cfg   (max_hold_frames_cfg),
+    .m_axis_tdata      (m_axis_data_tdata),
+    .m_axis_tvalid     (m_axis_data_tvalid),
+    .m_axis_tready     (m_axis_data_tready),
+    .m_axis_tlast      (m_axis_data_tlast),
+    .m_frame_fft_count (m_frame_fft_count),
+    .m_frame_peak_bin  (m_frame_peak_bin),
+    .m_frame_peak_data (m_frame_peak_data),
+    .total_fft_count   (total_fft_count)
 );
 
 endmodule

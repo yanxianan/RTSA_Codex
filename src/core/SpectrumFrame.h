@@ -50,6 +50,14 @@ struct SpectrumMetadata {
     std::uint32_t flags = 0;
     std::uint32_t configurationEpoch = 0;
 
+    // P2 (V2 header) real-time frame metadata.
+    bool hasRealtimeMeta = false;
+    std::uint32_t fftCount = 0;
+    std::uint16_t overlapPercent = 0;
+    std::uint32_t gapCount = 0;
+    std::uint16_t peakBin = 0;
+    std::int16_t peakLogDb001 = 0;
+
     // 计算"帧到屏幕"延时用的时间基准，必须和 std::chrono::steady_clock 同源。
     //
     // DMA 帧的 timestampNs 来自 PL 的自由计数（自加载 bitstream 起算，按
@@ -88,6 +96,11 @@ struct SpectrumFrame {
     float totalOffsetDb() const noexcept
     {
         return static_cast<float>(metadata.calibrationOffsetDb + metadata.normalizationDb);
+    }
+
+    float hardwarePeakDb() const noexcept
+    {
+        return static_cast<float>(metadata.peakLogDb001) * 0.01F + totalOffsetDb();
     }
 
     float binDb(const std::size_t index) const noexcept

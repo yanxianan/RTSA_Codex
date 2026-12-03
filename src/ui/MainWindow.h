@@ -106,6 +106,7 @@ private slots:
     void applySpanPlan(int index);
     void updateSpanPlanFromHardware();
     void updateRbwLabel();
+    void updateRealtimeLabels();
     void markerToCenter();
     void applyMarkerFrequencyFromUi();
     void handleMarkerEnableToggled(bool enabled);
@@ -188,6 +189,10 @@ private:
     QWidget* spanPlanRow_ = nullptr;
     QWidget* spanPlanLabel_ = nullptr;
     QLabel* rbwLabel_ = nullptr;
+    QLabel* realtimePoiLabel_ = nullptr;
+    QWidget* realtimePoiRowLabel_ = nullptr;
+    QLabel* poiCaptureLabel_ = nullptr;
+    QWidget* poiCaptureRowLabel_ = nullptr;
     QPushButton* advancedHardwareButton_ = nullptr;
     QWidget* advancedHardwareLabel_ = nullptr;
     QDialog* hardwareDialog_ = nullptr;
@@ -195,6 +200,7 @@ private:
     QSpinBox* cicTruncSpin_ = nullptr;
     QSpinBox* hbLevelSpin_ = nullptr;
     QSpinBox* maxHoldFramesSpin_ = nullptr;
+    QComboBox* overlapModeCombo_ = nullptr;
     FrequencySpinBox* ddsFrequencySpin_ = nullptr;
     QLabel* hardwareSampleRateLabel_ = nullptr;
     FrequencySpinBox* centerFrequencySpin_ = nullptr;
@@ -304,6 +310,7 @@ private:
     QLabel* processingTimeLabel_ = nullptr;
     QLabel* renderTimeLabel_ = nullptr;
     QLabel* queueDepthLabel_ = nullptr;
+    QLabel* telemetryPoiLabel_ = nullptr;
     QLabel* fileOperationLabel_ = nullptr;
     QLabel* statusStateChip_ = nullptr;
     QLabel* statusMetricsLabel_ = nullptr;
