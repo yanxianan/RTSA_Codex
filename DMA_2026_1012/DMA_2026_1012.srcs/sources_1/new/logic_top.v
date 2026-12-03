@@ -150,6 +150,7 @@ wire [7:0]  cfg_window_type;
 wire [31:0] cfg_cal_offset_q16_16;
 wire [15:0] cfg_config_epoch;
 wire [1:0]  cfg_overlap_mode;
+wire [1:0]  cfg_fft_size_mode;
 
 // Frame-synchronized active configuration. The PS-visible wires above are
 // shadow values; only pl_config_latch drives the live datapath.
@@ -162,6 +163,7 @@ wire        active_cic_cfg_valid;
 wire [2:0]  active_hb_level;
 wire [15:0] active_max_hold_frames_cfg;
 wire [1:0]  active_overlap_mode;
+wire [1:0]  active_fft_size_mode;
 wire [63:0] active_cfg_center_freq_hz;
 wire [63:0] active_cfg_span_hz;
 wire [7:0]  active_cfg_trace_mode;
@@ -204,6 +206,7 @@ wire [15:0] spectrum_frame_fft_count;
 wire [15:0] spectrum_frame_peak_bin;
 wire [63:0] spectrum_frame_peak_data;
 wire [15:0] effective_overlap_percent;
+wire [15:0] effective_fft_points;
 
 // -----------------------------------------------------------------------------
 // 实时频谱和触发时域数据的两路AXI4-Stream接口。
@@ -288,6 +291,7 @@ reg_ctrl u_reg_ctrl (
     .cfg_cal_offset_q16_16  (cfg_cal_offset_q16_16),
     .cfg_config_epoch       (cfg_config_epoch),
     .cfg_overlap_mode       (cfg_overlap_mode),
+    .cfg_fft_size_mode      (cfg_fft_size_mode),
     .config_commit_pulse    (config_commit_pulse)
 );
 
@@ -319,6 +323,7 @@ pl_config_latch u_pl_config_latch (
     .shadow_max_hold_frames     (max_hold_frames_cfg),
     .shadow_nco_word            (cfg_nco_word),
     .shadow_overlap_mode        (cfg_overlap_mode),
+    .shadow_fft_size_mode       (cfg_fft_size_mode),
 
     .active_center_freq_hz      (active_cfg_center_freq_hz),
     .active_span_hz             (active_cfg_span_hz),
@@ -335,6 +340,7 @@ pl_config_latch u_pl_config_latch (
     .active_max_hold_frames     (active_max_hold_frames_cfg),
     .active_nco_word            (active_nco_word),
     .active_overlap_mode        (active_overlap_mode),
+    .active_fft_size_mode       (active_fft_size_mode),
 
     .cfg_hold                   (active_cfg_hold),
     .datapath_reset             (active_datapath_reset),
@@ -362,6 +368,7 @@ spectrum_engine u_spectrum_engine (
     .hb_level                  (active_hb_level),
     .max_hold_frames_cfg       (active_max_hold_frames_cfg),
     .overlap_mode_cfg          (active_overlap_mode),
+    .fft_size_mode_cfg         (active_fft_size_mode),
     .cic_cfg_valid             (active_cic_cfg_valid),
     .cic_cfg_busy              (cic_cfg_busy),
     .config_datapath_reset     (active_datapath_reset),
@@ -417,6 +424,7 @@ spectrum_engine u_spectrum_engine (
     .m_frame_peak_bin          (spectrum_frame_peak_bin),
     .m_frame_peak_data         (spectrum_frame_peak_data),
     .effective_overlap_percent (effective_overlap_percent),
+    .effective_fft_points      (effective_fft_points),
 
     .status_frame_drop_count   (status_frame_drop_count),
     .status_fft_overflow       (status_fft_overflow),
@@ -440,6 +448,7 @@ spectrum_frame_builder #(
     .cfg_cal_offset_q16_16(active_cfg_cal_offset_q16_16),
     .cfg_config_epoch    (active_cfg_config_epoch),
     .cfg_hold            (active_cfg_hold),
+    .cfg_bin_count       (effective_fft_points),
     .cfg_overlap_percent (effective_overlap_percent),
     .cfg_gap_count       (status_frame_drop_count),
     .s_frame_fft_count   (spectrum_frame_fft_count),

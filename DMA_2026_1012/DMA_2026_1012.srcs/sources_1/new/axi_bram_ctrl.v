@@ -54,6 +54,7 @@ module axi_bram_ctrl(
     output reg [15:0] cfg_config_epoch,
     output reg [47:0] cfg_nco_word,
     output reg [1:0]  cfg_overlap_mode,
+    output reg [1:0]  cfg_fft_size_mode,
     output wire       config_commit_pulse
 );
 
@@ -69,6 +70,8 @@ reg [31:0] r_nco_word_low;
 reg [31:0] r_nco_word_high;
 // 0x24C OVERLAP_MODE: 0=Auto, 1=0%, 2=50%, 3=75%。
 reg [1:0]  r_overlap_mode;
+// 0x250 FFT_SIZE_MODE: 0=1024, 1=4096。
+reg [1:0]  r_fft_size_mode;
 
 // 六个触发寄存器，地址紧接当前工程最后一个寄存器0x224。
 reg r_trigger_enable;
@@ -113,6 +116,7 @@ reg [15:0] r_com_cfg_config_epoch;
 reg [31:0] r_com_nco_word_low;
 reg [31:0] r_com_nco_word_high;
 reg [1:0]  r_com_overlap_mode;
+reg [1:0]  r_com_fft_size_mode;
 
 // Committed配置同步到logic_clk时钟域。
 (* ASYNC_REG = "TRUE" *) reg [15:0] r1_com_phase_step_h, r2_com_phase_step_h;
@@ -125,6 +129,7 @@ reg [1:0]  r_com_overlap_mode;
 (* ASYNC_REG = "TRUE" *) reg [31:0] r1_com_nco_word_low,  r2_com_nco_word_low;
 (* ASYNC_REG = "TRUE" *) reg [15:0] r1_com_nco_word_high, r2_com_nco_word_high;
 (* ASYNC_REG = "TRUE" *) reg [1:0]  r1_com_overlap_mode,  r2_com_overlap_mode;
+(* ASYNC_REG = "TRUE" *) reg [1:0]  r1_com_fft_size_mode, r2_com_fft_size_mode;
 
 // 触发配置同步到logic_clk时钟域。
 reg r1_trigger_enable, r2_trigger_enable;
@@ -217,6 +222,7 @@ always @(posedge axi_bram_clk) begin
         r_nco_word_low           <= 32'h3D70A3D7; // 1.7 GHz @ 5 GSPS
         r_nco_word_high          <= 32'h0000570A;
         r_overlap_mode           <= 2'd0;
+        r_fft_size_mode          <= 2'd0;
         r_com_phase_step_h       <= 16'h004E;
         r_com_phase_step_l       <= 16'hA4A9;
         r_com_cic_rate_cfg       <= 16'd8;
@@ -236,6 +242,7 @@ always @(posedge axi_bram_clk) begin
         r_com_nco_word_low       <= 32'h3D70A3D7;
         r_com_nco_word_high      <= 32'h0000570A;
         r_com_overlap_mode       <= 2'd0;
+        r_com_fft_size_mode      <= 2'd0;
     end
     else if (axi_bram_wr_en && !axi_bram_addr[12]) begin
         case (axi_bram_addr[11:2])
@@ -279,6 +286,8 @@ always @(posedge axi_bram_clk) begin
             'h91: r_nco_word_high <= {16'd0, axi_bram_wd_din[15:0]};
             // 0x24C：重叠率模式（0=Auto, 1=0%, 2=50%, 3=75%）。
             'h93: r_overlap_mode  <= axi_bram_wd_din[1:0];
+            // 0x250：FFT 点数模式（0=1024, 1=4096）。
+            'h94: r_fft_size_mode <= axi_bram_wd_din[1:0];
             // 0x100..0x120：频谱帧头配置。
             'h40: r_cfg_center_low        <= axi_bram_wd_din;
             'h41: r_cfg_center_high       <= axi_bram_wd_din;
@@ -314,6 +323,7 @@ always @(posedge axi_bram_clk) begin
                 r_com_nco_word_low       <= r_nco_word_low;
                 r_com_nco_word_high      <= r_nco_word_high;
                 r_com_overlap_mode       <= r_overlap_mode;
+                r_com_fft_size_mode      <= r_fft_size_mode;
             end
             default: ;
         endcase
@@ -385,6 +395,9 @@ always @(posedge logic_clk) begin
         r1_com_overlap_mode <= 2'd0;
         r2_com_overlap_mode <= 2'd0;
         cfg_overlap_mode <= 2'd0;
+        r1_com_fft_size_mode <= 2'd0;
+        r2_com_fft_size_mode <= 2'd0;
+        cfg_fft_size_mode <= 2'd0;
     end
     else begin
         r1_com_phase_step_h <= r_com_phase_step_h;
@@ -414,6 +427,7 @@ always @(posedge logic_clk) begin
         r1_com_nco_word_low  <= r_com_nco_word_low;
         r1_com_nco_word_high <= r_com_nco_word_high;
         r1_com_overlap_mode  <= r_com_overlap_mode;
+        r1_com_fft_size_mode <= r_com_fft_size_mode;
         r1_cfg_commit_toggle <= r_cfg_commit_toggle;
         r1_capture_arm_toggle <= r_capture_arm_toggle;
         r1_trigger_clear_toggle <= r_trigger_clear_toggle;
@@ -445,6 +459,7 @@ always @(posedge logic_clk) begin
         r2_com_nco_word_low  <= r1_com_nco_word_low;
         r2_com_nco_word_high <= r1_com_nco_word_high;
         r2_com_overlap_mode  <= r1_com_overlap_mode;
+        r2_com_fft_size_mode <= r1_com_fft_size_mode;
         r2_cfg_commit_toggle <= r1_cfg_commit_toggle;
         r3_cfg_commit_toggle <= r2_cfg_commit_toggle;
         r4_cfg_commit_toggle <= r3_cfg_commit_toggle;
@@ -486,6 +501,7 @@ always @(posedge logic_clk) begin
             16'd0, r2_com_nco_word_high[15:0], r2_com_nco_word_low
         };
         cfg_overlap_mode <= r2_com_overlap_mode;
+        cfg_fft_size_mode <= r2_com_fft_size_mode;
     end
 end
 
@@ -582,6 +598,8 @@ always @(posedge axi_bram_clk) begin
             'h92: axi_bram_rd_dout <= {30'd0, r2_nco_timeout, r2_nco_busy};
             // 0x24C: 重叠率模式（0=Auto, 1=0%, 2=50%, 3=75%）。
             'h93: axi_bram_rd_dout <= {30'd0, r_overlap_mode};
+            // 0x250: FFT 点数模式（0=1024, 1=4096）。
+            'h94: axi_bram_rd_dout <= {30'd0, r_fft_size_mode};
             'h8f: axi_bram_rd_dout <= {
                 14'd0,
                 r1_trigger_bin,

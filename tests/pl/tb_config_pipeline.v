@@ -31,6 +31,8 @@ wire [15:0] cic_rate_cfg;
 wire [7:0] cic_trunc_cfg;
 wire [2:0] hb_level;
 wire [15:0] max_hold_frames_cfg;
+wire [1:0] overlap_mode_cfg;
+wire [1:0] fft_size_mode_cfg;
 wire [63:0] cfg_center_freq_hz;
 wire [63:0] cfg_span_hz;
 wire [7:0] cfg_trace_mode;
@@ -53,6 +55,8 @@ wire [15:0] active_cic_rate;
 wire [7:0] active_cic_trunc;
 wire [2:0] active_hb_level;
 wire [15:0] active_max_hold_frames;
+wire [1:0] active_overlap_mode;
+wire [1:0] active_fft_size_mode;
 wire cfg_hold;
 wire datapath_reset;
 wire cic_cfg_valid;
@@ -111,6 +115,8 @@ reg_ctrl u_reg_ctrl (
     .capture_done(1'b0),
     .config_busy(config_busy),
     .active_config_epoch(active_config_epoch),
+    .nco_busy(1'b0),
+    .nco_timeout(1'b0),
     .reg_clk(),
     .reg_addr(),
     .reg_wr_en(),
@@ -139,7 +145,14 @@ reg_ctrl u_reg_ctrl (
     .cfg_window_type(cfg_window_type),
     .cfg_cal_offset_q16_16(cfg_cal_offset_q16_16),
     .cfg_config_epoch(cfg_config_epoch),
-    .config_commit_pulse(config_commit_pulse)
+    .cfg_nco_word(),
+    .cfg_overlap_mode(overlap_mode_cfg),
+    .cfg_fft_size_mode(fft_size_mode_cfg),
+    .config_commit_pulse(config_commit_pulse),
+    .status_frame_drop_count(32'd0),
+    .status_fft_overflow(1'b0),
+    .status_rfdc_mismatch(1'b0),
+    .status_fft_count(32'd0)
 );
 
 pl_config_latch u_latch (
@@ -162,6 +175,9 @@ pl_config_latch u_latch (
     .shadow_cic_trunc(cic_trunc_cfg),
     .shadow_hb_level(hb_level),
     .shadow_max_hold_frames(max_hold_frames_cfg),
+    .shadow_nco_word(48'd0),
+    .shadow_overlap_mode(overlap_mode_cfg),
+    .shadow_fft_size_mode(fft_size_mode_cfg),
     .active_center_freq_hz(active_center_freq_hz),
     .active_span_hz(active_span_hz),
     .active_trace_mode(active_trace_mode),
@@ -175,6 +191,9 @@ pl_config_latch u_latch (
     .active_cic_trunc(active_cic_trunc),
     .active_hb_level(active_hb_level),
     .active_max_hold_frames(active_max_hold_frames),
+    .active_nco_word(),
+    .active_overlap_mode(active_overlap_mode),
+    .active_fft_size_mode(active_fft_size_mode),
     .cfg_hold(cfg_hold),
     .datapath_reset(datapath_reset),
     .cic_cfg_valid(cic_cfg_valid),
@@ -271,13 +290,30 @@ initial begin
         $fatal(1);
     end
 
+    // P3: 0x250 FFT_SIZE_MODE switch (1024 -> 4096) triggers hard_change reset.
+    begin : check_p3_fft_mode
+        integer prev_reset;
+        prev_reset = reset_cycles;
+        write_reg(13'h250, 32'd1);
+        write_reg(13'h11C, 32'd4);
+        commit();
+        wait_busy_clear();
+        repeat (4) @(negedge logic_clk);
+        if (active_fft_size_mode !== 2'd1 || active_config_epoch !== 16'd4
+            || (reset_cycles - prev_reset) < 32) begin
+            $error("P3 fft_size_mode commit mismatch: mode=%0d epoch=%0d dreset=%0d",
+                   active_fft_size_mode, active_config_epoch, reset_cycles - prev_reset);
+            $fatal(1);
+        end
+    end
+
     // CONFIG_BUSY/ACTIVE_EPOCH are readable from the AXI register map.
     @(negedge axi_bram_clk);
     axi_bram_addr = 13'h134;
     axi_bram_en = 1'b1;
     axi_bram_we = 4'd0;
     repeat (8) @(negedge axi_bram_clk);
-    if (axi_bram_rd_dout[15:0] !== 16'd3) begin
+    if (axi_bram_rd_dout[15:0] !== 16'd4) begin
         $error("ACTIVE_EPOCH readback mismatch: %h", axi_bram_rd_dout);
         $fatal(1);
     end

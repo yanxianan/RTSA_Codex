@@ -1,8 +1,10 @@
 #include "core/RealtimeMetrics.h"
 #include "core/PlRegisterMap.h"
+#include "core/SpectrumFrameCodec.h"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace rtsa {
 
@@ -136,6 +138,102 @@ void PoiTracker::observe(const std::uint64_t sequence,
 PoiSnapshot PoiTracker::snapshot() const noexcept
 {
     return latest_;
+}
+
+namespace {
+
+struct HardwareSpanSlot {
+    std::uint16_t cicRate;
+    std::uint8_t hbLevel;
+};
+
+constexpr std::array<HardwareSpanSlot, 16> kHardwareSpanSlots = {{
+    { 1U, 0U },    // 312.5 MHz
+    { 1U, 1U },    // 156.25 MHz
+    { 4U, 0U },    // 78.125 MHz
+    { 8U, 0U },    // 39.0625 MHz
+    { 16U, 0U },   // 19.53125 MHz
+    { 8U, 2U },    // 9.765625 MHz
+    { 16U, 2U },   // 4.8828125 MHz
+    { 32U, 2U },   // 2.44140625 MHz
+    { 64U, 2U },   // 1.220703125 MHz
+    { 128U, 2U },  // 610.3515625 kHz
+    { 256U, 2U },  // 305.17578125 kHz
+    { 512U, 2U },  // 152.587890625 kHz
+    { 1024U, 2U }, // 76.2939453125 kHz
+    { 2048U, 2U }, // 38.14697265625 kHz
+    { 4096U, 2U }, // 19.073486328125 kHz
+    { 8192U, 2U }, // 9.5367431640625 kHz
+}};
+
+constexpr std::array<std::uint32_t, 2> kHardwareFftSizes = {{ 1024U, 4096U }};
+
+} // namespace
+
+std::vector<RbwPlan> enumerateHardwareRbwPlans(const std::uint8_t windowType)
+{
+    const double enbw = windowEnbwFactor(windowType);
+    std::vector<RbwPlan> plans;
+    plans.reserve(kHardwareSpanSlots.size() * kHardwareFftSizes.size());
+    for (const auto& slot : kHardwareSpanSlots) {
+        const double spanHz = plDecimatedSampleRateHz(slot.cicRate, slot.hbLevel);
+        for (const std::uint32_t fftPoints : kHardwareFftSizes) {
+            RbwPlan plan;
+            plan.fftPoints = fftPoints;
+            plan.cicRate = slot.cicRate;
+            plan.hbLevel = slot.hbLevel;
+            plan.spanHz = spanHz;
+            plan.rbwHz = enbw * spanHz / static_cast<double>(fftPoints);
+            plans.push_back(plan);
+        }
+    }
+    std::sort(plans.begin(), plans.end(),
+              [](const RbwPlan& a, const RbwPlan& b) {
+                  if (std::abs(a.rbwHz - b.rbwHz) > 1.0e-6) {
+                      return a.rbwHz < b.rbwHz;
+                  }
+                  return a.spanHz > b.spanHz;
+              });
+    return plans;
+}
+
+RbwPlan chooseHardwareRbwPlan(const double targetRbwHz,
+                              const double preferredSpanHz,
+                              const std::uint8_t windowType) noexcept
+{
+    const double enbw = windowEnbwFactor(windowType);
+    const double clampedTarget = (std::isfinite(targetRbwHz) && targetRbwHz > 0.0)
+        ? targetRbwHz
+        : (enbw * 9765625.0 / 1024.0);
+
+    RbwPlan best;
+    best.rbwHz = enbw * best.spanHz / static_cast<double>(best.fftPoints);
+    double bestRbwErr = std::numeric_limits<double>::infinity();
+    double bestSpanErr = std::numeric_limits<double>::infinity();
+
+    for (const auto& slot : kHardwareSpanSlots) {
+        const double spanHz = plDecimatedSampleRateHz(slot.cicRate, slot.hbLevel);
+        const double spanErr = (std::isfinite(preferredSpanHz) && preferredSpanHz > 0.0)
+            ? std::abs(std::log(spanHz / preferredSpanHz))
+            : 0.0;
+        for (const std::uint32_t fftPoints : kHardwareFftSizes) {
+            const double rbwHz = enbw * spanHz / static_cast<double>(fftPoints);
+            const double rbwErr = std::abs(std::log(rbwHz / clampedTarget));
+            const bool closerRbw = rbwErr + 1.0e-6 < bestRbwErr;
+            const bool tiedRbwCloserSpan =
+                std::abs(rbwErr - bestRbwErr) <= 1.0e-6 && spanErr < bestSpanErr;
+            if (closerRbw || tiedRbwCloserSpan) {
+                bestRbwErr = rbwErr;
+                bestSpanErr = spanErr;
+                best.fftPoints = fftPoints;
+                best.cicRate = slot.cicRate;
+                best.hbLevel = slot.hbLevel;
+                best.spanHz = spanHz;
+                best.rbwHz = rbwHz;
+            }
+        }
+    }
+    return best;
 }
 
 } // namespace rtsa

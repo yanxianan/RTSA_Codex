@@ -1,16 +1,14 @@
 `timescale 1ns / 1ps
 
 // Converts the complex FFT max-hold stream into the PL-PS V2 spectrum frame:
-//   80-byte versioned header (10 beats) + BIN_COUNT x int16 log-magnitude bins.
-// Four int16 bins are packed into each 64-bit AXI4-Stream beat.
+//   80-byte versioned header (10 beats) + cfg_bin_count x int16 log-magnitude bins.
+// Supports runtime-configurable 1024 (2128 B / 266 beats) and 4096 (8272 B / 1034 beats).
 //
-// V2 layout keeps bytes 0x00..0x3F identical to V1 and appends two 64-bit words:
-//   0x40..0x43 : uint32 fft_count       (actual FFT frames accumulated)
-//   0x44..0x45 : uint16 overlap_percent (effective overlap: 0 / 50 / 75)
-//   0x46..0x47 : uint16 peak_bin        (raw natural-order peak bin index)
-//   0x48..0x4B : uint32 gap_count       (latched frame_ctrl drop count)
-//   0x4C..0x4D : int16  peak_log_db001  (raw log magnitude of peak_bin, 0.01 dB/LSB)
-//   0x4E..0x4F : uint16 reserved        (0)
+// Calibration note for 4096-point mode:
+//   xfft_0 scales 4096-pt by 1/128 (shift 7) vs 1/32 (shift 5) for 1024-pt so
+//   full-scale peaks never overflow 32-bit signed integers.  Adding +12.0412 dB
+//   (+789131 in Q16.16) to the header calibration_offset in 4096-pt mode cancels
+//   PS normalizationOffsetDb(4096) = -12.0412 dB, keeping tone readings identical.
 module spectrum_frame_builder #(
     parameter integer BIN_COUNT = 1024
 )(
@@ -27,7 +25,8 @@ module spectrum_frame_builder #(
     input  wire [15:0] cfg_config_epoch,
     input  wire        cfg_hold,
 
-    // P2 real-time metadata inputs.
+    // P2/P3 real-time & variable-FFT metadata inputs.
+    input  wire [15:0] cfg_bin_count,
     input  wire [15:0] cfg_overlap_percent,
     input  wire [31:0] cfg_gap_count,
     input  wire [15:0] s_frame_fft_count,
@@ -52,17 +51,12 @@ module spectrum_frame_builder #(
 
 localparam integer HEADER_BYTES  = 80;
 localparam integer HEADER_BEATS  = 10;
-localparam integer FRAME_BYTES   = HEADER_BYTES + BIN_COUNT * 2;
-localparam integer BEAT_COUNT    = BIN_COUNT / 4;
 
-// Log-bin staging FIFO.
-// Depth must absorb the 13-stage log_magnitude pipeline after the throttle
-// closes, so fifo_write never drops a bin under downstream back-pressure.
 localparam integer LOG_FIFO_DEPTH   = 64;
 localparam integer LOG_PIPE_LATENCY = 13;
 localparam integer LOG_READY_LIMIT  = LOG_FIFO_DEPTH - 2 * LOG_PIPE_LATENCY;
-localparam integer PTR_WIDTH        = 6; // $clog2(LOG_FIFO_DEPTH)
-localparam integer COUNT_WIDTH      = 7; // 0..LOG_FIFO_DEPTH
+localparam integer PTR_WIDTH        = 6;
+localparam integer COUNT_WIDTH      = 7;
 
 localparam [31:0] MAGIC          = 32'h52545341;
 localparam [15:0] VERSION        = 16'd2;
@@ -70,6 +64,9 @@ localparam [15:0] HEADER_WORDS   = 16'd80;
 localparam [31:0] FLAGS          = 32'h00000101; // LOG_FORMAT | FRAME_VALID
 localparam [7:0]  DATA_FORMAT    = 8'd0;         // int16 log 0.01 dB
 localparam [7:0]  UNIT           = 8'd0;         // dBFS
+
+// +20*log10(4) in Q16.16 = +12.0411998 * 65536 = +789131
+localparam signed [31:0] CAL_COMP_4096_Q16_16 = 32'sd789131;
 
 localparam [2:0] ST_IDLE    = 3'd0;
 localparam [2:0] ST_PEAK    = 3'd1;
@@ -97,6 +94,12 @@ reg [7:0]  window_latched;
 reg [31:0] cal_latched;
 reg [15:0] epoch_latched;
 
+// Dynamic frame geometry latched at frame start.
+reg [31:0] bin_count_latched;
+reg [31:0] frame_bytes_latched;
+reg [15:0] beat_last_latched;
+reg [16:0] input_last_latched;
+
 // V2 per-frame real-time metadata latched at frame start.
 reg [31:0] fft_count_latched;
 reg [15:0] overlap_latched;
@@ -115,9 +118,6 @@ wire signed [15:0] log_value;
 wire               log_valid;
 wire               log_ready = (fifo_count <= LOG_READY_LIMIT);
 
-// Reuse the single log_magnitude pipeline:
-//   - ST_PEAK: 1 beat of peak_data_latched (13 cycles) before ST_HEADER
-//   - ST_PAYLOAD: streaming BIN_COUNT bins from s_axis
 wire log_feed_peak    = (state == ST_PEAK) && !peak_fed;
 wire log_feed_payload = (state == ST_PAYLOAD) && s_axis_tvalid && s_axis_tready;
 wire [63:0] log_in_data = log_feed_peak ? peak_data_latched : s_axis_tdata;
@@ -139,7 +139,7 @@ wire tail_settled = input_done && (tail_wait == 5'h1F);
 wire payload_phase = (state == ST_PAYLOAD) &&
                      ((fifo_count >= 4) || (tail_settled && (fifo_count > 0)));
 wire header_phase  = (state == ST_HEADER);
-wire payload_last  = (beat_count == BEAT_COUNT - 1);
+wire payload_last  = (beat_count == beat_last_latched);
 wire payload_transfer = payload_phase && m_axis_tready;
 
 assign s_axis_tready  = (state == ST_PAYLOAD) && !input_done && log_ready;
@@ -149,22 +149,30 @@ assign m_axis_tlast   = payload_phase && payload_last;
 assign frame_idle     = (state == ST_IDLE);
 assign frame_complete = (state == ST_DONE);
 
+wire [15:0] effective_bin_count = (cfg_bin_count != 16'd0)
+                                  ? cfg_bin_count
+                                  : BIN_COUNT[15:0];
 wire [15:0] effective_fft_count = (s_frame_fft_count != 16'd0)
                                   ? s_frame_fft_count
                                   : ((cfg_accum_frames != 16'd0) ? cfg_accum_frames : 16'd1);
+
+wire signed [31:0] effective_cal_offset =
+    (effective_bin_count == 16'd4096)
+    ? ($signed(cfg_cal_offset_q16_16) + CAL_COMP_4096_Q16_16)
+    : $signed(cfg_cal_offset_q16_16);
 
 function [63:0] header_word;
     input [3:0] index;
     begin
         case (index)
             4'd0: header_word = {HEADER_WORDS, VERSION, MAGIC};
-            4'd1: header_word = {FLAGS, FRAME_BYTES[31:0]};
+            4'd1: header_word = {FLAGS, frame_bytes_latched};
             4'd2: header_word = sequence_latched;
             4'd3: header_word = timestamp_latched;
             4'd4: header_word = center_latched;
             4'd5: header_word = span_latched;
             4'd6: header_word = {window_latched, accum_latched, trace_latched,
-                                 BIN_COUNT[31:0]};
+                                 bin_count_latched};
             4'd7: header_word = {epoch_latched, UNIT, DATA_FORMAT,
                                  cal_latched};
             4'd8: header_word = {peak_bin_latched, overlap_latched,
@@ -180,9 +188,6 @@ assign m_axis_tdata = header_phase
     ? header_word(header_index)
     : {beat_bin3, beat_bin2, beat_bin1, beat_bin0};
 
-// ---------------------------------------------------------------------------
-// Log magnitude pipeline
-// ---------------------------------------------------------------------------
 log_magnitude u_log_magnitude (
     .clk       (clk),
     .rst       (rst),
@@ -193,38 +198,39 @@ log_magnitude u_log_magnitude (
     .m_valid   (log_valid)
 );
 
-// ---------------------------------------------------------------------------
-// Control
-// ---------------------------------------------------------------------------
 always @(posedge clk) begin
     if (rst) begin
-        state              <= ST_IDLE;
-        header_index       <= 4'd0;
-        input_count        <= 17'd0;
-        input_done         <= 1'b0;
-        beat_count         <= 16'd0;
-        peak_fed           <= 1'b0;
-        sequence           <= 64'd0;
-        sequence_latched   <= 64'd0;
-        timestamp_counter  <= 64'd0;
-        timestamp_latched  <= 64'd0;
-        center_latched     <= 64'd0;
-        span_latched       <= 64'd9765625;
-        trace_latched      <= 8'd1;
-        accum_latched      <= 16'd80;
-        window_latched     <= 8'd4;
-        cal_latched        <= -32'sd12451840;
-        epoch_latched      <= 16'd1;
-        fft_count_latched  <= 32'd80;
-        overlap_latched    <= 16'd75;
-        peak_bin_latched   <= 16'd0;
-        gap_count_latched  <= 32'd0;
-        peak_data_latched  <= 64'd0;
-        peak_log_latched   <= 16'sd0;
-        fifo_wr_ptr        <= {PTR_WIDTH{1'b0}};
-        fifo_rd_ptr        <= {PTR_WIDTH{1'b0}};
-        fifo_count         <= {COUNT_WIDTH{1'b0}};
-        tail_wait          <= 5'd0;
+        state               <= ST_IDLE;
+        header_index        <= 4'd0;
+        input_count         <= 17'd0;
+        input_done          <= 1'b0;
+        beat_count          <= 16'd0;
+        peak_fed            <= 1'b0;
+        sequence            <= 64'd0;
+        sequence_latched    <= 64'd0;
+        timestamp_counter   <= 64'd0;
+        timestamp_latched   <= 64'd0;
+        center_latched      <= 64'd0;
+        span_latched        <= 64'd9765625;
+        trace_latched       <= 8'd1;
+        accum_latched       <= 16'd80;
+        window_latched      <= 8'd4;
+        cal_latched         <= -32'sd12451840;
+        epoch_latched       <= 16'd1;
+        bin_count_latched   <= BIN_COUNT[31:0];
+        frame_bytes_latched <= HEADER_BYTES[31:0] + {BIN_COUNT[30:0], 1'b0};
+        beat_last_latched   <= (BIN_COUNT / 4) - 1;
+        input_last_latched  <= BIN_COUNT - 1;
+        fft_count_latched   <= 32'd80;
+        overlap_latched     <= 16'd75;
+        peak_bin_latched    <= 16'd0;
+        gap_count_latched   <= 32'd0;
+        peak_data_latched   <= 64'd0;
+        peak_log_latched    <= 16'sd0;
+        fifo_wr_ptr         <= {PTR_WIDTH{1'b0}};
+        fifo_rd_ptr         <= {PTR_WIDTH{1'b0}};
+        fifo_count          <= {COUNT_WIDTH{1'b0}};
+        tail_wait           <= 5'd0;
     end else begin
         timestamp_counter <= timestamp_counter + 1'b1;
 
@@ -236,30 +242,34 @@ always @(posedge clk) begin
         case (state)
             ST_IDLE: begin
                 if (s_axis_tvalid && !cfg_hold) begin
-                    sequence_latched  <= sequence;
-                    timestamp_latched <= timestamp_counter;
-                    center_latched    <= cfg_center_freq_hz;
-                    span_latched      <= cfg_span_hz;
-                    trace_latched     <= cfg_trace_mode;
-                    accum_latched     <= effective_fft_count;
-                    window_latched    <= cfg_window_type;
-                    cal_latched       <= cfg_cal_offset_q16_16;
-                    epoch_latched     <= cfg_config_epoch;
-                    fft_count_latched <= {16'd0, effective_fft_count};
-                    overlap_latched   <= cfg_overlap_percent;
-                    peak_bin_latched  <= s_frame_peak_bin;
-                    gap_count_latched <= cfg_gap_count;
-                    peak_data_latched <= s_frame_peak_data;
-                    peak_log_latched  <= 16'sd0;
-                    peak_fed          <= 1'b0;
-                    header_index      <= 4'd0;
-                    input_count       <= 17'd0;
-                    input_done        <= 1'b0;
-                    beat_count        <= 16'd0;
-                    fifo_wr_ptr       <= {PTR_WIDTH{1'b0}};
-                    fifo_rd_ptr       <= {PTR_WIDTH{1'b0}};
-                    fifo_count        <= {COUNT_WIDTH{1'b0}};
-                    state             <= ST_PEAK;
+                    sequence_latched    <= sequence;
+                    timestamp_latched   <= timestamp_counter;
+                    center_latched      <= cfg_center_freq_hz;
+                    span_latched        <= cfg_span_hz;
+                    trace_latched       <= cfg_trace_mode;
+                    accum_latched       <= effective_fft_count;
+                    window_latched      <= cfg_window_type;
+                    cal_latched         <= effective_cal_offset;
+                    epoch_latched       <= cfg_config_epoch;
+                    bin_count_latched   <= {16'd0, effective_bin_count};
+                    frame_bytes_latched <= HEADER_BYTES[31:0] + {15'd0, effective_bin_count, 1'b0};
+                    beat_last_latched   <= {2'b00, effective_bin_count[15:2]} - 16'd1;
+                    input_last_latched  <= {1'b0, effective_bin_count} - 17'd1;
+                    fft_count_latched   <= {16'd0, effective_fft_count};
+                    overlap_latched     <= cfg_overlap_percent;
+                    peak_bin_latched    <= s_frame_peak_bin;
+                    gap_count_latched   <= cfg_gap_count;
+                    peak_data_latched   <= s_frame_peak_data;
+                    peak_log_latched    <= 16'sd0;
+                    peak_fed            <= 1'b0;
+                    header_index        <= 4'd0;
+                    input_count         <= 17'd0;
+                    input_done          <= 1'b0;
+                    beat_count          <= 16'd0;
+                    fifo_wr_ptr         <= {PTR_WIDTH{1'b0}};
+                    fifo_rd_ptr         <= {PTR_WIDTH{1'b0}};
+                    fifo_count          <= {COUNT_WIDTH{1'b0}};
+                    state               <= ST_PEAK;
                 end
             end
 
@@ -287,7 +297,7 @@ always @(posedge clk) begin
 
             ST_PAYLOAD: begin
                 if (s_axis_tvalid && s_axis_tready) begin
-                    if (input_count == BIN_COUNT - 1) begin
+                    if (input_count == input_last_latched) begin
                         input_done <= 1'b1;
                     end
                     input_count <= input_count + 1'b1;

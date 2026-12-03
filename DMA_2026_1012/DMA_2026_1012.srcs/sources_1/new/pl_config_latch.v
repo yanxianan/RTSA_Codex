@@ -40,6 +40,7 @@ module pl_config_latch (
     input  wire [15:0]  shadow_max_hold_frames,
     input  wire [47:0]  shadow_nco_word,
     input  wire [1:0]   shadow_overlap_mode,
+    input  wire [1:0]   shadow_fft_size_mode,
 
     output reg  [63:0]  active_center_freq_hz,
     output reg  [63:0]  active_span_hz,
@@ -56,6 +57,7 @@ module pl_config_latch (
     output reg  [15:0]  active_max_hold_frames,
     output reg  [47:0]  active_nco_word,
     output reg  [1:0]   active_overlap_mode,
+    output reg  [1:0]   active_fft_size_mode,
 
     output reg          cfg_hold,
     output reg          datapath_reset,
@@ -87,7 +89,8 @@ wire frame_boundary = frame_idle || frame_complete;
 wire source_change =
     (shadow_dma_mode != active_dma_mode) ||
     (shadow_hb_level != active_hb_level) ||
-    (shadow_overlap_mode != active_overlap_mode);
+    (shadow_overlap_mode != active_overlap_mode) ||
+    (shadow_fft_size_mode != active_fft_size_mode);
 wire filter_change =
     (shadow_cic_rate != active_cic_rate) ||
     (shadow_cic_trunc != active_cic_trunc);
@@ -121,6 +124,7 @@ always @(posedge clk) begin
         active_max_hold_frames    <= 16'd80;
         active_nco_word           <= 48'h570A_3D70_A3D7;
         active_overlap_mode       <= 2'd0;
+        active_fft_size_mode      <= 2'd0;
     end else begin
         if (commit_pulse && state != S_IDLE) begin
             pending <= 1'b1;
@@ -160,6 +164,7 @@ always @(posedge clk) begin
                     active_max_hold_frames   <= shadow_max_hold_frames;
                     active_nco_word          <= shadow_nco_word;
                     active_overlap_mode      <= shadow_overlap_mode;
+                    active_fft_size_mode     <= shadow_fft_size_mode;
 
                     // The latest shadow values have been captured. A commit
                     // that arrives later will set pending again.

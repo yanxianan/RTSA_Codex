@@ -80,6 +80,7 @@ private slots:
     void nonSimulationSourceHidesSimulatorControls();
     void dmaHardwareControlsConfigureSource();
     void dmaSpanPlanDrivesHardwareAndRbw();
+    void dmaVariableFftAndRbwPlanConfigureHardware();
     void dmaParameterEditsApplyWithoutManualCommit();
     void initialScenarioPopulatesControlsAndSource();
     void invalidSweepOffsetsAreCorrected();
@@ -562,6 +563,60 @@ void MainWindowTests::dmaSpanPlanDrivesHardwareAndRbw()
     QCOMPARE(sourceObserver->configuration().hardwareSpanHz,
              std::uint64_t(9'765'625ULL));
     QVERIFY(rbw->text().contains(QStringLiteral("kHz")));
+}
+
+void MainWindowTests::dmaVariableFftAndRbwPlanConfigureHardware()
+{
+    auto source = std::make_unique<DmaSpectrumSource>();
+    auto* sourceObserver = source.get();
+    MainWindow window(std::move(source), nullptr, false);
+
+    auto* fftSize = window.findChild<QComboBox*>(QStringLiteral("fftSize"));
+    auto* rbwPlan = window.findChild<QComboBox*>(QStringLiteral("rbwPlan"));
+    auto* rbw = window.findChild<QLabel*>(QStringLiteral("rbwLabel"));
+    auto* sampleRate = window.findChild<QLabel*>(QStringLiteral("hardwareSampleRate"));
+    auto* realtimePoi = window.findChild<QLabel*>(QStringLiteral("realtimePoiLabel"));
+    QVERIFY(fftSize && rbwPlan && rbw && sampleRate && realtimePoi);
+
+    // DMA mode exposes runtime 1024 / 4096 FFT points and enables the combo.
+    QVERIFY(fftSize->isEnabled());
+    QCOMPARE(fftSize->count(), 2);
+    QCOMPARE(fftSize->itemData(0).toInt(), 1024);
+    QCOMPARE(fftSize->itemData(1).toInt(), 4096);
+    QVERIFY(rbwPlan->isEnabled());
+    QCOMPARE(rbwPlan->count(), 32);
+
+    // Default 1024-pt @ 9.765625 MHz -> RBW ~19.13 kHz, 2128 B V2 frame.
+    QCOMPARE(sourceObserver->configuration().binCount, std::size_t(1024U));
+    QCOMPARE(sourceObserver->configuration().frameBytes, std::uint32_t(2128U));
+    const QString rbw1024 = rbw->text();
+    const QString poi1024 = realtimePoi->text();
+
+    // Switch FFT size to 4096 -> 8272 B V2 frame, 4x finer RBW, 4x longer POI pulse.
+    const int idx4096 = fftSize->findData(4096);
+    QVERIFY(idx4096 >= 0);
+    fftSize->setCurrentIndex(idx4096);
+    QCOMPARE(sourceObserver->configuration().binCount, std::size_t(4096U));
+    QCOMPARE(sourceObserver->configuration().frameBytes, std::uint32_t(8272U));
+    QVERIFY(sampleRate->text().contains(QStringLiteral("4096")));
+    QVERIFY(rbw->text() != rbw1024);
+    QVERIFY(realtimePoi->text() != poi1024);
+
+    // Selecting the finest RBW plan drives (4096, CIC=8192, HB=2).
+    rbwPlan->setCurrentIndex(0);
+    const DmaSourceConfig finest = sourceObserver->configuration();
+    QCOMPARE(finest.binCount, std::size_t(4096U));
+    QCOMPARE(finest.frameBytes, std::uint32_t(8272U));
+    QCOMPARE(finest.cicRate, std::uint16_t(8192U));
+    QCOMPARE(finest.hbLevel, std::uint8_t(2U));
+
+    // Selecting the widest/coarsest RBW plan drives (1024, CIC=1, HB=0).
+    rbwPlan->setCurrentIndex(rbwPlan->count() - 1);
+    const DmaSourceConfig coarsest = sourceObserver->configuration();
+    QCOMPARE(coarsest.binCount, std::size_t(1024U));
+    QCOMPARE(coarsest.frameBytes, std::uint32_t(2128U));
+    QCOMPARE(coarsest.cicRate, std::uint16_t(1U));
+    QCOMPARE(coarsest.hbLevel, std::uint8_t(0U));
 }
 
 void MainWindowTests::dmaParameterEditsApplyWithoutManualCommit()

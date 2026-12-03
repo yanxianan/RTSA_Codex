@@ -40,6 +40,10 @@ inline constexpr std::uint32_t kPlRegNcoWordHigh = 0x244U;
 inline constexpr std::uint32_t kPlRegNcoStatus = 0x248U;
 // P2 overlap mode: 0=Auto, 1=0%, 2=50%, 3=75% (clamped by PL throughput guard).
 inline constexpr std::uint32_t kPlRegOverlapMode = 0x24CU;
+// P3 FFT size mode: 0=1024, 1=4096.
+inline constexpr std::uint32_t kPlRegFftSizeMode = 0x250U;
+inline constexpr std::uint8_t kPlFftSizeMode1024 = 0U;
+inline constexpr std::uint8_t kPlFftSizeMode4096 = 1U;
 
 // Read-only data-path health counters.
 inline constexpr std::uint32_t kPlRegFrameDropCount = 0x138U;
@@ -65,6 +69,8 @@ std::uint16_t normalizeCicRate(std::uint16_t cicRate) noexcept;
 // cicRate==1 means CIC bypass; HB still applies 2^hbLevel decimation.
 double plDecimatedSampleRateHz(std::uint16_t cicRate,
                                std::uint8_t hbLevel) noexcept;
+std::uint8_t plFftSizeModeForBins(std::uint32_t binCount) noexcept;
+std::uint32_t plBinsForFftSizeMode(std::uint8_t mode) noexcept;
 
 struct PlConfig {
     std::uint64_t centerFrequencyHz = 0U;
@@ -85,6 +91,8 @@ struct PlConfig {
     std::uint64_t ncoFrequencyWord = 95701492081623ULL;
     // P2 overlap mode: 0=Auto, 1=0%, 2=50%, 3=75%.
     std::uint8_t overlapMode = 0U;
+    // P3 FFT size mode: 0=1024, 1=4096.
+    std::uint8_t fftSizeMode = kPlFftSizeMode1024;
 };
 
 // True when the digital gain matches the profile the dBFS trim was estimated

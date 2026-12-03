@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace rtsa {
 
@@ -79,5 +80,21 @@ private:
 
     PoiSnapshot latest_ {};
 };
+
+// P3 RBW planner: maps a desired RBW to the closest hardware (FFT, CIC, HB)
+// combination while preserving preferredSpanHz when ties occur.
+struct RbwPlan {
+    std::uint32_t fftPoints = 1024U;
+    std::uint16_t cicRate = 8U;
+    std::uint8_t hbLevel = 2U;
+    double spanHz = 9765625.0;
+    double rbwHz = 0.0;
+};
+
+std::vector<RbwPlan> enumerateHardwareRbwPlans(std::uint8_t windowType = 4U);
+
+RbwPlan chooseHardwareRbwPlan(double targetRbwHz,
+                              double preferredSpanHz = 0.0,
+                              std::uint8_t windowType = 4U) noexcept;
 
 } // namespace rtsa

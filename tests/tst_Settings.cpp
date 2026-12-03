@@ -45,6 +45,7 @@ void SettingsTests::validSettingsRoundTrip()
     expected.dmaCicRate = 1;
     expected.dmaHbLevel = 0;
     expected.dmaOverlapMode = 2;
+    expected.dmaFftSize = 4096;
     expected.binCount = 65536;
     expected.sourceFrameRate = 500.0;
     expected.unthrottled = true;
@@ -78,6 +79,7 @@ void SettingsTests::validSettingsRoundTrip()
     QCOMPARE(loaded.settings.dmaCicRate, expected.dmaCicRate);
     QCOMPARE(loaded.settings.dmaHbLevel, expected.dmaHbLevel);
     QCOMPARE(loaded.settings.dmaOverlapMode, expected.dmaOverlapMode);
+    QCOMPARE(loaded.settings.dmaFftSize, expected.dmaFftSize);
     QCOMPARE(loaded.settings.binCount, expected.binCount);
     QCOMPARE(loaded.settings.traceMode, expected.traceMode);
     QCOMPARE(loaded.settings.displayViewMode, expected.displayViewMode);

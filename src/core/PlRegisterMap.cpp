@@ -71,6 +71,16 @@ double plDecimatedSampleRateHz(const std::uint16_t cicRate,
     return kPlAdcSampleRateHz / (rate * halfbandDecimation);
 }
 
+std::uint8_t plFftSizeModeForBins(const std::uint32_t binCount) noexcept
+{
+    return (binCount >= 4096U) ? kPlFftSizeMode4096 : kPlFftSizeMode1024;
+}
+
+std::uint32_t plBinsForFftSizeMode(const std::uint8_t mode) noexcept
+{
+    return (mode == kPlFftSizeMode4096) ? 4096U : 1024U;
+}
+
 bool matchesCalibrationProfile(const PlConfig& config) noexcept
 {
     return normalizeCicRate(config.cicRate)
@@ -338,6 +348,8 @@ bool PlRegisterMap::writeConfig(const PlConfig& config) noexcept
                        static_cast<std::uint32_t>(config.maxHoldFrames)) && ok;
     ok = writeRegister(kPlRegOverlapMode,
                        static_cast<std::uint32_t>(config.overlapMode & 0x03U)) && ok;
+    ok = writeRegister(kPlRegFftSizeMode,
+                       static_cast<std::uint32_t>(config.fftSizeMode & 0x03U)) && ok;
 
     // Flush posted UIO writes before the commit snapshot. The read also turns
     // a failed staging transaction into a visible error instead of committing
@@ -399,6 +411,8 @@ PlConfig PlRegisterMap::readConfig() const noexcept
         | (static_cast<std::uint64_t>(read(kPlRegNcoWordHigh)) << 32U);
     config.overlapMode =
         static_cast<std::uint8_t>(read(kPlRegOverlapMode) & 0x03U);
+    config.fftSizeMode =
+        static_cast<std::uint8_t>(read(kPlRegFftSizeMode) & 0x03U);
     const std::uint32_t phaseStep =
         (read(kPlRegDdsPhaseHigh) << 16U)
         | (read(kPlRegDdsPhaseLow) & 0xFFFFU);

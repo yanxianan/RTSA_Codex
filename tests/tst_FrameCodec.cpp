@@ -106,6 +106,9 @@ private slots:
     void effectiveOverlapRespectsThroughputGuard();
     void poiTrackerComputesWindowPoiAndMinPulse();
     void plRegisterMapWritesOverlapModeAndReadsFftCount();
+    void plRegisterMapWritesFftSizeMode();
+    void rbwPlannerChoosesClosestAndPreservesSpanOnTies();
+    void v2Frame4096Matches1024AmplitudeWithPlComp();
 };
 
 void FrameCodecTests::parsesValidHeader()
@@ -661,6 +664,105 @@ void FrameCodecTests::plRegisterMapWritesOverlapModeAndReadsFftCount()
 
     const PlConfig readBack = registers.readConfig();
     QCOMPARE(readBack.overlapMode, kPlOverlapMode50);
+}
+
+void FrameCodecTests::plRegisterMapWritesFftSizeMode()
+{
+    QCOMPARE(plFftSizeModeForBins(1024U), kPlFftSizeMode1024);
+    QCOMPARE(plFftSizeModeForBins(4096U), kPlFftSizeMode4096);
+    QCOMPARE(plBinsForFftSizeMode(kPlFftSizeMode1024), std::uint32_t(1024U));
+    QCOMPARE(plBinsForFftSizeMode(kPlFftSizeMode4096), std::uint32_t(4096U));
+
+    std::array<std::uint32_t, 2048U> memory {};
+    PlRegisterMap registers;
+    QVERIFY(registers.attachMemoryForTest(memory.data(), memory.size()));
+
+    PlConfig cfg;
+    cfg.fftSizeMode = kPlFftSizeMode4096;
+    QVERIFY(registers.writeConfig(cfg));
+    QCOMPARE(memory[kPlRegFftSizeMode / 4U], std::uint32_t(kPlFftSizeMode4096));
+
+    const PlConfig readBack = registers.readConfig();
+    QCOMPARE(readBack.fftSizeMode, kPlFftSizeMode4096);
+}
+
+void FrameCodecTests::rbwPlannerChoosesClosestAndPreservesSpanOnTies()
+{
+    const auto plans = enumerateHardwareRbwPlans(kWindowBlackmanHarris);
+    QCOMPARE(plans.size(), std::size_t(32U));
+    for (std::size_t i = 1; i < plans.size(); ++i) {
+        QVERIFY(plans[i].rbwHz >= plans[i - 1].rbwHz);
+    }
+
+    // Exact RBW of (1024pt @ 9.765625 MHz) == (4096pt @ 39.0625 MHz) (~19.13 kHz).
+    const double sharedRbw = 9765625.0 / 1024.0 * windowEnbwFactor(kWindowBlackmanHarris);
+    const RbwPlan keepNarrow = chooseHardwareRbwPlan(sharedRbw, 9765625.0, kWindowBlackmanHarris);
+    QCOMPARE(keepNarrow.fftPoints, std::uint32_t(1024U));
+    QVERIFY(std::abs(keepNarrow.spanHz - 9765625.0) < 1.0);
+
+    const RbwPlan keepWide = chooseHardwareRbwPlan(sharedRbw, 39062500.0, kWindowBlackmanHarris);
+    QCOMPARE(keepWide.fftPoints, std::uint32_t(4096U));
+    QVERIFY(std::abs(keepWide.spanHz - 39062500.0) < 1.0);
+
+    // Finest RBW (~4.67 Hz) must select 4096-pt at CIC=8192, HB=2.
+    const RbwPlan finest = chooseHardwareRbwPlan(1.0, 9765625.0, kWindowBlackmanHarris);
+    QCOMPARE(finest.fftPoints, std::uint32_t(4096U));
+    QCOMPARE(finest.cicRate, std::uint16_t(8192U));
+    QCOMPARE(finest.hbLevel, std::uint8_t(2U));
+}
+
+void FrameCodecTests::v2Frame4096Matches1024AmplitudeWithPlComp()
+{
+    constexpr std::uint32_t kBins = 4096U;
+    const std::size_t frameBytes = spectrumFrameBytesForVersion(
+        kBins, static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001),
+        kSpectrumFrameVersionV2);
+    QCOMPARE(frameBytes, std::size_t(8272U));
+
+    std::vector<std::uint8_t> raw(frameBytes, 0U);
+    writeLe32(raw, 0x00U, kSpectrumFrameMagic);
+    writeLe16(raw, 0x04U, kSpectrumFrameVersionV2);
+    writeLe16(raw, 0x06U, kSpectrumFrameHeaderBytesV2);
+    writeLe32(raw, 0x08U, static_cast<std::uint32_t>(frameBytes));
+    writeLe32(raw, 0x0CU, 0x00000101U); // natural order
+    writeLe64(raw, 0x10U, 200U);
+    writeLe64(raw, 0x18U, 99999U);
+    writeLe64(raw, 0x20U, 1000000000ULL);
+    writeLe64(raw, 0x28U, 9765625ULL);
+    writeLe32(raw, 0x30U, kBins);
+    raw[0x34U] = 1U;
+    writeLe16(raw, 0x35U, 80U);
+    raw[0x37U] = kWindowBlackmanHarris;
+    // PL adds +789131 (+12.0412 dB in Q16.16) to -12451840 (-190 dB) in 4096-pt mode.
+    writeLe32(raw, 0x38U, static_cast<std::uint32_t>(-12451840 + 789131));
+    raw[0x3CU] = static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001);
+    raw[0x3DU] = 0U;
+    writeLe16(raw, 0x3EU, 5U);
+
+    writeLe32(raw, 0x40U, 80U);
+    writeLe16(raw, 0x44U, 75U);
+    writeLe16(raw, 0x46U, 3456U); // raw bin 3456 -> centered = 3456 - 2048 = 1408
+    writeLe32(raw, 0x48U, 0U);
+    writeLe16(raw, 0x4CU, static_cast<std::uint16_t>(std::int16_t(13806)));
+    writeLe16(raw, 0x4EU, 0U);
+
+    writeLe16(raw, kSpectrumFrameHeaderBytesV2 + 3456U * 2U,
+              static_cast<std::uint16_t>(std::int16_t(13806)));
+
+    SpectrumFrameHeader header;
+    SpectrumFrameParseError error = SpectrumFrameParseError::None;
+    QVERIFY(parseSpectrumFrameHeader(raw.data(), raw.size(), header, error));
+    QCOMPARE(header.binCount, kBins);
+    QCOMPARE(header.frameBytes, std::uint32_t(8272U));
+
+    SpectrumFrame frame;
+    QVERIFY(decodeFrame(header, raw.data() + header.headerBytes,
+                        raw.size() - header.headerBytes, frame, error));
+    QCOMPARE(frame.metadata.binCount, kBins);
+    QCOMPARE(frame.metadata.peakBin, std::uint16_t(1408U));
+    // 138.06 + (-190 + 12.0412) + (-12.0412) == -51.94 dBFS (matches 1024-pt exactly!)
+    QVERIFY(std::abs(frame.binDb(1408U) - (-51.94F)) < 0.02F);
+    QVERIFY(std::abs(frame.hardwarePeakDb() - frame.binDb(1408U)) < 1.0e-4F);
 }
 
 } // namespace rtsa

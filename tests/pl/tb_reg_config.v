@@ -44,6 +44,8 @@ wire [15:0] cic_rate_cfg;
 wire [7:0]  cic_trunc_cfg;
 wire [2:0]  hb_level;
 wire [15:0] max_hold_frames_cfg;
+wire [1:0]  overlap_mode_cfg;
+wire [1:0]  fft_size_mode_cfg;
 wire        config_commit_pulse;
 
 integer commit_pulses = 0;
@@ -74,6 +76,8 @@ reg_ctrl dut (
     .capture_done(1'b0),
     .config_busy(config_busy_in),
     .active_config_epoch(active_epoch_in),
+    .nco_busy(1'b0),
+    .nco_timeout(1'b0),
     .reg_clk(reg_clk),
     .reg_addr(reg_addr),
     .reg_wr_en(reg_wr_en),
@@ -102,7 +106,14 @@ reg_ctrl dut (
     .cfg_window_type(cfg_window_type),
     .cfg_cal_offset_q16_16(cfg_cal_offset_q16_16),
     .cfg_config_epoch(cfg_config_epoch),
-    .config_commit_pulse(config_commit_pulse)
+    .cfg_nco_word(),
+    .cfg_overlap_mode(overlap_mode_cfg),
+    .cfg_fft_size_mode(fft_size_mode_cfg),
+    .config_commit_pulse(config_commit_pulse),
+    .status_frame_drop_count(32'd0),
+    .status_fft_overflow(1'b0),
+    .status_rfdc_mismatch(1'b0),
+    .status_fft_count(32'h0000_1234)
 );
 
 task write_reg;
@@ -225,9 +236,12 @@ initial begin
     axi_bram_en = 1'b0;
     config_busy_in = 1'b0;
 
-    // A second commit must remain effective with the same level-based map.
+    // A second commit must remain effective with the same level-based map,
+    // including P2 overlap_mode (0x24C) and P3 fft_size_mode (0x250).
     write_reg(13'h11C, 32'd8);
     write_reg(13'h224, 32'd64);
+    write_reg(13'h24C, 32'd3);
+    write_reg(13'h250, 32'd1);
     write_reg(13'h120, 32'd0);
     write_reg(13'h120, 32'd1);
     repeat (10) @(negedge logic_clk);
@@ -235,9 +249,10 @@ initial begin
         $error("second commit produced %0d total pulses", commit_pulses);
         $fatal(1);
     end
-    if (cfg_config_epoch !== 16'd8 || max_hold_frames_cfg !== 16'd64) begin
-        $error("second commit snapshot mismatch: epoch=%0d hold=%0d",
-               cfg_config_epoch, max_hold_frames_cfg);
+    if (cfg_config_epoch !== 16'd8 || max_hold_frames_cfg !== 16'd64
+        || overlap_mode_cfg !== 2'd3 || fft_size_mode_cfg !== 2'd1) begin
+        $error("second commit snapshot mismatch: epoch=%0d hold=%0d ovl=%0d fft=%0d",
+               cfg_config_epoch, max_hold_frames_cfg, overlap_mode_cfg, fft_size_mode_cfg);
         $fatal(1);
     end
 

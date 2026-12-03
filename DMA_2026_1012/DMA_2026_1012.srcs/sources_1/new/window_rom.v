@@ -1,35 +1,16 @@
 `timescale 1ns / 1ps
 
 // ============================================================================
-// 1024µãËÄÏîBlackman-Harris¼Ó´°Ä£¿é
+// å¯å˜ç‚¹æ•°ï¼ˆ1024 / 4096ï¼‰å››é¡¹ Blackman-Harris åŠ çª—æ¨¡å—
 //
-// Êı¾İ½Ó¿ÚÔ¼¶¨£º
-//   1. data_in_validÎª1Ê±£¬data_in±íÊ¾Ò»¸öĞèÒª½ÓÊÕµÄ¸´ÊıÊ±Óò²ÉÑùµã¡£
-//   2. Ã¿Ö¡°üº¬1024¸öÓĞĞ§²ÉÑùµã¡£
-//   3. ±¾Ä£¿éÃ»ÓĞÖğµãready½Ó¿Ú£»ÉÏÓÎÓ¦ÔÚÕûÖ¡¿ªÊ¼Ç°È·ÈÏÏÂÓÎÄÜ¹»½ÓÊÕ¡£
-//   4. Á÷Ë®ÏßÌîÂúºó£¬±¾Ä£¿é¿ÉÒÔ×öµ½Ã¿¸öÊ±ÖÓ½ÓÊÕ²¢Êä³öÒ»¸ö¸´Êı²ÉÑùµã¡£
-//
-// ¸´ÊıÊı¾İ¸ñÊ½£º
-//   data_in [31:0]  £º32Î»ÓĞ·ûºÅIÂ·/Êµ²¿Êı¾İ
-//   data_in [63:32] £º32Î»ÓĞ·ûºÅQÂ·/Ğé²¿Êı¾İ
-//   data_out²ÉÓÃÏàÍ¬µÄÊı¾İÅÅÁĞ·½Ê½¡£
-//
-// ´°ÏµÊı¸ñÊ½£º
-//   rom_blackman_harris_1024.doutaÎª18Î»ÎŞ·ûºÅQ1.17ÏµÊı¡£
-//   IÂ·ºÍQÂ·Ê¹ÓÃÍ¬Ò»¸öÊµÊı´°ÏµÊı¡£
-//   ³Ë·¨Æ÷Êä³öÍêÕû50Î»³Ë»ı£¬Ëæºó½øĞĞ¶Ô³ÆËÄÉáÎåÈë²¢³ıÒÔ2^17£¬
-//   Ê¹Êä³öÊı¾İµÄĞ¡ÊıµãÎ»ÖÃÓëÊäÈë±£³ÖÒ»ÖÂ¡£
-//
-// Á÷Ë®Ïß½á¹¹£º
-//   µÚ1¼¶£º½ÓÊÕÊäÈë²ÉÑùµã£¬Í¬Ê±ÏòROM·¢³ö´°ÏµÊıµØÖ·
-//   µÚ2¼¶£º½«ÊäÈë²ÉÑùµãÓëROMÁ½ÅÄÑÓ³ÙºóµÄ´°ÏµÊı¶ÔÆë
-//   µÚ3¡«6¼¶£ºÁ½¸öMultiplier Generator IPÄÚ²¿µÄ4¼¶³Ë·¨Á÷Ë®Ïß
-//   µÚ7¼¶£º¶Ô³Ë»ı½øĞĞ¶Ô³ÆËÄÉáÎåÈë¡¢Ëõ·Å²¢¼Ä´æÊä³ö
+// 1. fft_4096_en = 0ï¼š1024 ç‚¹ï¼Œå¤ç”¨åŸæœ‰ rom_blackman_harris_1024ï¼›
+// 2. fft_4096_en = 1ï¼š4096 ç‚¹ï¼Œä½¿ç”¨å¯¹ç§° rom_blackman_harris_4096ï¼ˆ1 RAMB36ï¼‰ï¼›
+// 3. ä¸¤ä¸ª ROM å‡ä¸º 2 æ‹åŒæ­¥è¯»å»¶è¿Ÿï¼Œä¹˜æ³•å™¨ä¸å››èˆäº”å…¥æµæ°´çº¿å®Œå…¨å…±äº«ã€‚
 // ============================================================================
-
 module window_rom (
     input  wire         clk,
     input  wire         rst,
+    input  wire         fft_4096_en,
 
     input  wire [63:0]  data_in,
     input  wire         data_in_valid,
@@ -39,63 +20,49 @@ module window_rom (
     output reg          data_out_last
 );
 
-localparam [9:0] LAST_SAMPLE_INDEX = 10'd1023;
+wire [11:0] last_sample_index = fft_4096_en ? 12'd4095 : 12'd1023;
 
-// --------------------------------------------------------------------------
-// ´°ÏµÊıµØÖ·Éú³É
-//
-// window_addrÊ¼ÖÕ±íÊ¾µ±Ç°ÕıÔÚ½ÓÊÕµÄ²ÉÑùµãËù¶ÔÓ¦µÄ´°ÏµÊıµØÖ·¡£
-// Ö»ÓĞdata_in_validÎª1Ê±µØÖ·²Å»áµİÔö£¬Òò´ËÊäÈëÓĞĞ§ĞÅºÅÖĞ³öÏÖ¿ÕÅÄÊ±£¬
-// ²ÉÑùµãĞòºÅÓë´°ÏµÊıĞòºÅ²»»á·¢Éú´íÎ»¡£
-// --------------------------------------------------------------------------
-reg [9:0] window_addr;
+reg [11:0] window_addr;
 
 always @(posedge clk) begin
     if (rst) begin
-        window_addr <= 10'd0;
+        window_addr <= 12'd0;
     end
     else if (data_in_valid) begin
-        if (window_addr == LAST_SAMPLE_INDEX)
-            window_addr <= 10'd0;
+        if (window_addr == last_sample_index)
+            window_addr <= 12'd0;
         else
-            window_addr <= window_addr + 1'b1;
+            window_addr <= window_addr + 12'd1;
     end
 end
 
-// --------------------------------------------------------------------------
-// Blackman-Harris´°ÏµÊıROM
-//
-// µ±Ç°Block Memory GeneratorÅäÖÃµÄ×Ü¶ÁÈ¡ÑÓ³ÙÎª2ÅÄ£º
-//   µÚ1ÅÄÎªÍ¬²½´æ´¢Æ÷¶ÁÈ¡£»
-//   µÚ2ÅÄÎªBRAMÔ­ÓïÊä³ö¼Ä´æÆ÷¡£
-//
-// ena¹Ì¶¨Îª1£¬Ê¹ROMÄÚ²¿Á½¼¶Á÷Ë®ÏßÔÚÃ¿¸öÊ±ÖÓ¶¼Õı³£Ç°½ø¡£
-// µ±data_in_validÎª0Ê±£¬µØÖ·±£³Ö²»±ä£¬ROM»áÖØ¸´¶Á³öµ±Ç°µØÖ·£»
-// µ«¶ÔÓ¦µÄvalidÁ÷Ë®ÏßÎª0£¬Òò´ËÖØ¸´ÏµÊı²»»á±»µ±×÷ÓĞĞ§½á¹ûÊ¹ÓÃ¡£
-// --------------------------------------------------------------------------
-wire [17:0] window_coeff;
+wire [17:0] window_coeff_1024;
+wire [17:0] window_coeff_4096;
 
 rom_blackman_harris_1024 u_window_coeff_rom (
     .clka  (clk),
     .ena   (1'b1),
-    .addra (window_addr),
-    .douta (window_coeff)
+    .addra (window_addr[9:0]),
+    .douta (window_coeff_1024)
 );
 
-// --------------------------------------------------------------------------
-// µÚ1¡«2¼¶£º°´ÕÕROMµÄ2ÅÄ¶ÁÈ¡ÑÓ³Ù£¬¶ÔÆëÊı¾İºÍ¿ØÖÆĞÅÏ¢
-//
-// sample_index_s1ºÍsample_index_s2½öÓÃÓÚ·ÂÕæ¡¢ILA¹Û²ìºÍÊ±ĞòºË¶Ô£¬
-// ²»²ÎÓëÊµ¼Ê³Ë·¨ÔËËã¡£
-// --------------------------------------------------------------------------
+rom_blackman_harris_4096 u_window_coeff_rom_4096 (
+    .clka  (clk),
+    .ena   (1'b1),
+    .addra (window_addr),
+    .douta (window_coeff_4096)
+);
+
 reg [63:0] data_s1;
 reg [63:0] data_s2;
 reg        valid_s1;
 reg        valid_s2;
 reg        last_s1;
 reg        last_s2;
-reg [9:0]  sample_index_s1;
-reg [9:0]  sample_index_s2;
+reg        mode4096_s1;
+reg        mode4096_s2;
+reg [11:0] sample_index_s1;
+reg [11:0] sample_index_s2;
 
 always @(posedge clk) begin
     if (rst) begin
@@ -105,16 +72,18 @@ always @(posedge clk) begin
         valid_s2         <= 1'b0;
         last_s1          <= 1'b0;
         last_s2          <= 1'b0;
-        sample_index_s1  <= 10'd0;
-        sample_index_s2  <= 10'd0;
+        mode4096_s1      <= 1'b0;
+        mode4096_s2      <= 1'b0;
+        sample_index_s1  <= 12'd0;
+        sample_index_s2  <= 12'd0;
     end
     else begin
-        valid_s1 <= data_in_valid;
-        valid_s2 <= valid_s1;
+        valid_s1    <= data_in_valid;
+        valid_s2    <= valid_s1;
+        mode4096_s1 <= fft_4096_en;
+        mode4096_s2 <= mode4096_s1;
 
-        // lastÖ»ÔÊĞíÔÚÓĞĞ§²ÉÑùµãÉÏ²úÉú£¬·ÀÖ¹¿ÕÅÄÖĞÎó±¨Ö¡½áÊø¡£
-        last_s1 <= data_in_valid &&
-                   (window_addr == LAST_SAMPLE_INDEX);
+        last_s1 <= data_in_valid && (window_addr == last_sample_index);
         last_s2 <= last_s1;
 
         if (data_in_valid) begin
@@ -129,25 +98,12 @@ always @(posedge clk) begin
     end
 end
 
-// --------------------------------------------------------------------------
-// µÚ3¡«6¼¶£ºI/QÁ½Â·²¢ĞĞ³ËÒÔÍ¬Ò»¸ö18Î»ÎŞ·ûºÅQ1.17´°ÏµÊı
-//
-// mult_window_32s_18uµÄÊµ¼ÊÅäÖÃÎª£º
-//   A£º32Î»ÓĞ·ûºÅÊı
-//   B£º18Î»ÎŞ·ûºÅÊı
-//   P£º50Î»ÍêÕû¾«¶È³Ë»ı
-//   ÄÚ²¿Á÷Ë®Ïß£º4ÅÄ
-//   CE¡¢SCLR£ºÎ´ÆôÓÃ
-//
-// Ò»¸öIP¶¨ÒåÔÚÕâÀïÊµÀı»¯Á½´Î£¬×ÛºÏºóĞÎ³ÉIÂ·ºÍQÂ·Á½Ì×²¢ĞĞ³Ë·¨Ó²¼ş¡£
-// --------------------------------------------------------------------------
-wire signed [31:0] data_i_s2;
-wire signed [31:0] data_q_s2;
+wire [17:0] window_coeff = mode4096_s2 ? window_coeff_4096 : window_coeff_1024;
+
+wire signed [31:0] data_i_s2 = data_s2[31:0];
+wire signed [31:0] data_q_s2 = data_s2[63:32];
 wire signed [49:0] product_i_mult;
 wire signed [49:0] product_q_mult;
-
-assign data_i_s2 = data_s2[31:0];
-assign data_q_s2 = data_s2[63:32];
 
 mult_window_32s_18u u_mult_window_i (
     .CLK (clk),
@@ -163,34 +119,25 @@ mult_window_32s_18u u_mult_window_q (
     .P   (product_q_mult)
 );
 
-// --------------------------------------------------------------------------
-// ³Ë·¨Æ÷¿ØÖÆĞÅÏ¢¶ÔÆë
-//
-// ³Ë·¨Æ÷IPÃ»ÓĞvalid¡¢lastºÍÑù±¾ĞòºÅ¶Ë¿Ú£¬Òò´ËÕâĞ©¿ØÖÆĞÅÏ¢±ØĞëÔÚÍâ²¿
-// Í¬ÑùÑÓ³Ù4ÅÄ¡£mult_valid_pipe[3]Îª1Ê±£¬product_i_multºÍ
-// product_q_mult²Å±íÊ¾Ò»¸öÓĞĞ§³Ë·¨½á¹û¡£
-// --------------------------------------------------------------------------
-reg [3:0] mult_valid_pipe;
-reg [3:0] mult_last_pipe;
-reg [9:0] sample_index_mult_s1;
-reg [9:0] sample_index_mult_s2;
-reg [9:0] sample_index_mult_s3;
-reg [9:0] sample_index_mult_s4;
+reg [3:0]  mult_valid_pipe;
+reg [3:0]  mult_last_pipe;
+reg [11:0] sample_index_mult_s1;
+reg [11:0] sample_index_mult_s2;
+reg [11:0] sample_index_mult_s3;
+reg [11:0] sample_index_mult_s4;
 
 always @(posedge clk) begin
     if (rst) begin
         mult_valid_pipe       <= 4'b0000;
         mult_last_pipe        <= 4'b0000;
-        sample_index_mult_s1  <= 10'd0;
-        sample_index_mult_s2  <= 10'd0;
-        sample_index_mult_s3  <= 10'd0;
-        sample_index_mult_s4  <= 10'd0;
+        sample_index_mult_s1  <= 12'd0;
+        sample_index_mult_s2  <= 12'd0;
+        sample_index_mult_s3  <= 12'd0;
+        sample_index_mult_s4  <= 12'd0;
     end
     else begin
-        mult_valid_pipe <= {mult_valid_pipe[2:0], valid_s2};
-        mult_last_pipe  <= {mult_last_pipe[2:0],  last_s2};
-
-        // Ñù±¾ĞòºÅÓë³Ë·¨Æ÷ÄÚ²¿4¼¶Á÷Ë®ÏßÖğÅÄÍ¬²½ÒÆ¶¯¡£
+        mult_valid_pipe      <= {mult_valid_pipe[2:0], valid_s2};
+        mult_last_pipe       <= {mult_last_pipe[2:0],  last_s2};
         sample_index_mult_s1 <= sample_index_s2;
         sample_index_mult_s2 <= sample_index_mult_s1;
         sample_index_mult_s3 <= sample_index_mult_s2;
@@ -198,15 +145,6 @@ always @(posedge clk) begin
     end
 end
 
-// --------------------------------------------------------------------------
-// ¶ÔQ1.17³Ë·¨½á¹û½øĞĞÓĞ·ûºÅ¶Ô³ÆËÄÉáÎåÈë
-//
-// ÕıÊı£º (³Ë»ı + 2^16) >>> 17
-// ¸ºÊı£º-((|³Ë»ı| + 2^16) >>> 17)
-//
-// ´°ÏµÊı²»´óÓÚ1£¬Òò´ËºÏ·¨µÄ32Î»ÓĞ·ûºÅÊäÈë¾­¹ı¼Ó´°ºó²»»á·Å´ó£¬
-// Ëõ·ÅºóµÄ½á¹ûÈÔ¿É°²È«·ÅÈë32Î»ÓĞ·ûºÅÊä³ö¡£
-// --------------------------------------------------------------------------
 function automatic signed [31:0] round_q17_to_s32;
     input signed [49:0] product;
     reg signed [50:0] product_ext;
@@ -214,39 +152,27 @@ function automatic signed [31:0] round_q17_to_s32;
     reg signed [50:0] rounded_value;
     begin
         product_ext = {product[49], product};
-
         if (product_ext >= 0) begin
             rounded_value = (product_ext + 51'sd65536) >>> 17;
-        end
-        else begin
+        end else begin
             magnitude     = -product_ext;
             rounded_value = -((magnitude + 51'sd65536) >>> 17);
         end
-
         round_q17_to_s32 = rounded_value[31:0];
     end
 endfunction
 
-wire signed [31:0] rounded_i;
-wire signed [31:0] rounded_q;
+wire signed [31:0] rounded_i = round_q17_to_s32(product_i_mult);
+wire signed [31:0] rounded_q = round_q17_to_s32(product_q_mult);
 
-assign rounded_i = round_q17_to_s32(product_i_mult);
-assign rounded_q = round_q17_to_s32(product_q_mult);
-
-// --------------------------------------------------------------------------
-// µÚ7¼¶£º¼Ä´æËõ·ÅºóµÄÊä³öÊı¾İ¼°Æä¿ØÖÆĞÅÏ¢
-//
-// sample_index_out±£ÁôÔÚÄ£¿éÄÚ²¿£¬±ãÓÚ·ÂÕæ»òILAÈ·ÈÏÃ¿¸öÊä³öµã¶ÔÓ¦µÄ
-// ´°ÏµÊıµØÖ·£»Ëü²»²ÎÓëÍâ²¿½Ó¿Ú¹¦ÄÜ¡£
-// --------------------------------------------------------------------------
-reg [9:0] sample_index_out;
+reg [11:0] sample_index_out;
 
 always @(posedge clk) begin
     if (rst) begin
         data_out         <= 64'd0;
         data_out_valid   <= 1'b0;
         data_out_last    <= 1'b0;
-        sample_index_out <= 10'd0;
+        sample_index_out <= 12'd0;
     end
     else begin
         data_out_valid <= mult_valid_pipe[3];

@@ -32,6 +32,7 @@ module spectrum_engine #(
     input  wire [2:0]   hb_level,
     input  wire [15:0]  max_hold_frames_cfg,
     input  wire [1:0]   overlap_mode_cfg,
+    input  wire [1:0]   fft_size_mode_cfg,
     input  wire         cic_cfg_valid,
     output wire         cic_cfg_busy,
     input  wire         config_datapath_reset,
@@ -93,6 +94,7 @@ module spectrum_engine #(
     output wire [15:0]  m_frame_peak_bin,
     output wire [63:0]  m_frame_peak_data,
     output wire [15:0]  effective_overlap_percent,
+    output wire [15:0]  effective_fft_points,
 
     // 数据通路丢帧与溢出计数，供PS通过寄存器读取。
     output wire [31:0]  status_frame_drop_count,
@@ -145,13 +147,21 @@ wire        dec_valid;
 
 (* mark_debug = "true" *) wire rfdc_valid_mismatch;
 
+// FFT size selection (0x250): 0 = 1024, 1 = 4096.
+wire        fft_4096_en    = (fft_size_mode_cfg == 2'd1);
+wire [15:0] fft_points_cfg = fft_4096_en ? 16'd4096 : 16'd1024;
+assign effective_fft_points = fft_points_cfg;
+
 // Overlap selection with hardware throughput guard:
 //   overlap_mode_cfg: 0=Auto, 1=0%, 2=50%, 3=75%
-//   - CIC=1, HB=0 (312.5 MSPS): 1 sample/clk -> max 0% overlap (hop = 1024)
-//   - CIC=1, HB=1 (156.25 MSPS): 1 sample/2 clks -> max 50% overlap (hop = 512)
+//   - CIC=1, HB=0 (312.5 MSPS): 1 sample/clk -> max 0% overlap (hop = N)
+//   - CIC=1, HB=1 (156.25 MSPS): 1 sample/2 clks -> max 50% overlap (hop = N/2)
 //   - total decimation >= 4 (<= 78.125 MSPS): 0% / 50% / 75% all lossless
 reg [15:0] overlap_ratio_cfg;
 reg [15:0] effective_overlap_pct_r;
+
+wire [15:0] half_points = fft_4096_en ? 16'd2048 : 16'd512;
+wire [15:0] three_quarter_points = fft_4096_en ? 16'd3072 : 16'd768;
 
 always @(*) begin
     if ((cic_rate_cfg == 16'd1) && (hb_level == 3'd0)) begin
@@ -163,7 +173,7 @@ always @(*) begin
             effective_overlap_pct_r = 16'd0;
         end else begin
             // Auto (0), 50% (2), or clamped 75% (3) -> 50%
-            overlap_ratio_cfg       = 16'd512;
+            overlap_ratio_cfg       = half_points;
             effective_overlap_pct_r = 16'd50;
         end
     end else begin
@@ -173,12 +183,12 @@ always @(*) begin
                 effective_overlap_pct_r = 16'd0;
             end
             2'd2: begin
-                overlap_ratio_cfg       = 16'd512;
+                overlap_ratio_cfg       = half_points;
                 effective_overlap_pct_r = 16'd50;
             end
             default: begin
                 // Auto (0) and 75% (3)
-                overlap_ratio_cfg       = 16'd768;
+                overlap_ratio_cfg       = three_quarter_points;
                 effective_overlap_pct_r = 16'd75;
             end
         endcase
@@ -243,6 +253,8 @@ overlap_fft_module u_overlap_fft_module (
     .data_in                  (dec_data),
     .data_in_valid            (dec_valid),
     .max_hold_frames_cfg      (max_hold_frames_cfg),
+    .fft_4096_en              (fft_4096_en),
+    .fft_points_cfg           (fft_points_cfg),
     .overlap_ratio_cfg        (overlap_ratio_cfg),
 
     .m_axis_data_tready       (m_axis_data_tready),

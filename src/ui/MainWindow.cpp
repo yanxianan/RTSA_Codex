@@ -1121,10 +1121,14 @@ void MainWindow::configureSourceFromUi()
             cfg.ddsFrequencyHz = ddsFrequencySpin_->frequencyHz();
         }
 
-        // The hardware FFT is fixed at 1024 points. Its complex FFT span is
-        // exactly the post-decimation sample rate:
+        // The hardware FFT supports runtime 1024 / 4096 points (register 0x250).
+        // Its complex FFT span is the post-decimation sample rate:
         //   312.5 MSPS / (CIC_RATE x 2^HB_LEVEL)
-        cfg.binCount = 1024U;
+        const int selectedBins = fftSizeCombo_
+            ? fftSizeCombo_->currentData().toInt()
+            : dmaFftSize_;
+        cfg.binCount = (selectedBins == 4096) ? 4096U : 1024U;
+        dmaFftSize_ = static_cast<int>(cfg.binCount);
         cfg.hardwareSpanHz = static_cast<std::uint64_t>(std::llround(
             plDecimatedSampleRateHz(cfg.cicRate, cfg.hbLevel)));
         // DMA frames are always rendered at the hardware FFT span. The
@@ -3006,11 +3010,29 @@ QWidget* MainWindow::buildSourceGroup()
     spanPlanLayout->setSpacing(4);
     spanPlanLayout->addWidget(spanPlanCombo_, 1);
 
+    rbwPlanCombo_ = new QComboBox(group);
+    rbwPlanCombo_->setObjectName(QStringLiteral("rbwPlan"));
+    rbwPlanCombo_->setToolTip(
+        tr("直接选择目标分辨率带宽（RBW）；软件将自动联动 FFT 点数（1024/4096）与 CIC/HB 抽取档位。"
+           "4096 点可将 RBW 细化为 1/4，同时单帧 FFT 时长变为 4 倍（帧率降为约 1/4）。"));
+    rbwPlans_ = enumerateHardwareRbwPlans(4U);
+    {
+        const QSignalBlocker blocker(rbwPlanCombo_);
+        for (std::size_t i = 0; i < rbwPlans_.size(); ++i) {
+            const RbwPlan& plan = rbwPlans_[i];
+            rbwPlanCombo_->addItem(
+                tr("%1  (%2 · %3点)")
+                    .arg(formatFrequency(plan.rbwHz), formatFrequency(plan.spanHz))
+                    .arg(plan.fftPoints),
+                static_cast<int>(i));
+        }
+    }
+
     rbwLabel_ = new QLabel(QStringLiteral("--"), group);
     rbwLabel_->setObjectName(QStringLiteral("rbwLabel"));
     rbwLabel_->setToolTip(
-        tr("RBW ≈ ENBW × Span / 频点数。当前 PL 固定 1024 点 FFT，"
-           "Blackman-Harris 窗 ENBW≈2.0063；后续可变 FFT 落地后可独立设置 RBW。"));
+        tr("RBW ≈ ENBW × Span / 频点数（Blackman-Harris 窗 ENBW≈2.0063）。"
+           "DMA 硬件支持 1024 / 4096 点实时切换，并可通过“目标 RBW”直接联动配置。"));
 
     realtimePoiLabel_ = new QLabel(QStringLiteral("--"), group);
     realtimePoiLabel_->setObjectName(QStringLiteral("realtimePoiLabel"));
@@ -3115,6 +3137,8 @@ QWidget* MainWindow::buildSourceGroup()
     form->addRow(tr("中心频率"), centerFrequencySpin_->createCompoundWidget(group));
     form->addRow(tr("分析带宽"), spanPlanRow_);
     spanPlanLabel_ = form->labelForField(spanPlanRow_);
+    form->addRow(tr("目标 RBW"), rbwPlanCombo_);
+    rbwPlanLabel_ = form->labelForField(rbwPlanCombo_);
     form->addRow(tr("显示频宽（Span）"), spanSpin_->createCompoundWidget(group));
     form->addRow(tr("分辨率带宽 (RBW)"), rbwLabel_);
     form->addRow(tr("实时截获 (POI)"), realtimePoiLabel_);
@@ -3206,7 +3230,7 @@ QWidget* MainWindow::buildHardwareGroup()
     hardwareSampleRateLabel_->setText(formatFrequency(9765625.0));
     hardwareSampleRateLabel_->setToolTip(
         tr("312.5 MHz ÷ CIC 抽取 ÷ 2^HB 级数；CIC=1 表示旁路 CIC。"
-           "1024 点复数 FFT 的 span 等于该采样率。"));
+           "复数 FFT（1024 / 4096 点）的 span 等于该采样率。"));
 
     auto* note = new QLabel(
         tr("参数实时下发到 PL；RFADC0/1 的中心频率直接驱动 RFDC 的 NCO，"
@@ -3878,6 +3902,10 @@ void MainWindow::connectUi()
     });
     connect(spanPlanCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, &MainWindow::applySpanPlan);
+    if (rbwPlanCombo_) {
+        connect(rbwPlanCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, &MainWindow::applyRbwPlan);
+    }
     connect(cicRateSpin_, qOverload<int>(&QSpinBox::valueChanged),
             this, [this](int) {
         if (cicRateSpin_->value() > 1 && cicRateSpin_->value() < 4) {
@@ -3906,7 +3934,21 @@ void MainWindow::connectUi()
     connect(ddsFrequencySpin_, &FrequencySpinBox::frequencyChanged,
             this, [this](double) { applyNonFrequencySourceConfiguration(); });
     connect(fftSizeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
-            this, &MainWindow::applyNonFrequencySourceConfiguration);
+            this, [this](int) {
+        if (!fftSizeCombo_) {
+            return;
+        }
+        const int bins = fftSizeCombo_->currentData().toInt();
+        if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+            dmaFftSize_ = (bins == 4096) ? 4096 : 1024;
+            updateHardwareUiState();
+        } else if (simulationControl_) {
+            if (bins > 0) {
+                simFftSize_ = bins;
+            }
+        }
+        applyNonFrequencySourceConfiguration();
+    });
     connect(traceModeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
             this, &MainWindow::applyTraceConfiguration);
     connect(averageCountSpin_, qOverload<int>(&QSpinBox::valueChanged),
@@ -4055,7 +4097,12 @@ void MainWindow::loadSettings()
     }
     averageCountSpin_->setValue(settings.averageCount);
 
-    const int fftIndex = fftSizeCombo_->findData(settings.binCount);
+    simFftSize_ = settings.binCount;
+    dmaFftSize_ = (settings.dmaFftSize == 4096) ? 4096 : 1024;
+    const int initialBins = (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr)
+        ? dmaFftSize_
+        : simFftSize_;
+    const int fftIndex = fftSizeCombo_->findData(initialBins);
     if (fftIndex >= 0) {
         fftSizeCombo_->setCurrentIndex(fftIndex);
     }
@@ -4087,7 +4134,17 @@ void MainWindow::saveSettings() const
     settings.windowGeometry = saveGeometry();
     settings.centerFrequencyMHz = centerFrequencySpin_->valueMHz();
     settings.spanMHz = spanSpin_->valueMHz();
-    settings.binCount = fftSizeCombo_->currentData().toInt();
+    if (simulationControl_) {
+        settings.binCount = fftSizeCombo_->currentData().toInt();
+        settings.dmaFftSize = dmaFftSize_;
+    } else if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+        settings.binCount = simFftSize_;
+        const int bins = fftSizeCombo_->currentData().toInt();
+        settings.dmaFftSize = (bins == 4096) ? 4096 : 1024;
+    } else {
+        settings.binCount = simFftSize_;
+        settings.dmaFftSize = dmaFftSize_;
+    }
     if (cicRateSpin_ && hbLevelSpin_) {
         settings.dmaCicRate = cicRateSpin_->value();
         settings.dmaHbLevel = hbLevelSpin_->value();
@@ -4354,6 +4411,7 @@ void MainWindow::loadSimulationConfiguration(const SimulationConfig& config)
     transientAmplitudeSpin_->setValue(config.transientAmplitudeDbfs);
     transientDurationSpin_->setValue(config.transientDurationSeconds);
 
+    simFftSize_ = static_cast<int>(config.binCount);
     const int fftIndex = fftSizeCombo_->findData(static_cast<int>(config.binCount));
     if (fftIndex >= 0) {
         fftSizeCombo_->setCurrentIndex(fftIndex);
@@ -4492,12 +4550,38 @@ void MainWindow::updateSourceUiState()
         saveScenarioButton_->setVisible(isSim);
     }
 
+    const bool isDma = dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr;
     if (fftSizeCombo_) {
-        if (isSim) {
+        const QSignalBlocker blocker(fftSizeCombo_);
+        fftSizeCombo_->clear();
+        if (isDma) {
+            for (const int size : { 1024, 4096 }) {
+                fftSizeCombo_->addItem(QString::number(size), size);
+            }
+            const int target = (dmaFftSize_ == 4096) ? 4096 : 1024;
+            const int idx = fftSizeCombo_->findData(target);
+            fftSizeCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
             fftSizeCombo_->setEnabled(true);
+            fftSizeCombo_->setToolTip(
+                tr("硬件实时 FFT 点数（1024 或 4096，寄存器 0x250）。"
+                   "切换为 4096 点可将 RBW 细化为 1/4，同时单帧 FFT 时长变为 4 倍"
+                   "（帧率降为约 1/4、100% POI 脉宽变宽 4 倍）。"));
+        } else if (isSim) {
+            for (const int size : { 1024, 2048, 4096, 8192, 16384, 32768, 65536 }) {
+                fftSizeCombo_->addItem(QString::number(size), size);
+            }
+            const int idx = fftSizeCombo_->findData(simFftSize_);
+            fftSizeCombo_->setCurrentIndex(idx >= 0 ? idx : fftSizeCombo_->findData(16384));
+            fftSizeCombo_->setEnabled(true);
+            fftSizeCombo_->setToolTip(tr("模拟数据源的频点数（FFT 长度）。"));
         } else {
-            fftSizeCombo_->setCurrentText(QStringLiteral("1024"));
+            for (const int size : { 1024, 2048, 4096, 8192, 16384, 32768, 65536 }) {
+                fftSizeCombo_->addItem(QString::number(size), size);
+            }
+            const int idx = fftSizeCombo_->findData(1024);
+            fftSizeCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
             fftSizeCombo_->setEnabled(false);
+            fftSizeCombo_->setToolTip(tr("离线回放模式由转储文件帧头决定频点数。"));
         }
     }
     if (sourceFrameRateSpin_) {
@@ -4544,6 +4628,13 @@ void MainWindow::updateHardwareUiState()
     }
     if (spanPlanCombo_) {
         spanPlanCombo_->setEnabled(isDma);
+    }
+    if (rbwPlanCombo_) {
+        rbwPlanCombo_->setVisible(isDma);
+        rbwPlanCombo_->setEnabled(isDma);
+    }
+    if (rbwPlanLabel_) {
+        rbwPlanLabel_->setVisible(isDma);
     }
     if (advancedHardwareButton_) {
         advancedHardwareButton_->setEnabled(isDma);
@@ -4682,11 +4773,15 @@ void MainWindow::updateHardwareUiState()
         if (rateText.endsWith(QLatin1Char('.'))) {
             rateText.chop(1);
         }
+        const int activeDmaBins = (fftSizeCombo_ && fftSizeCombo_->currentData().toInt() == 4096)
+            ? 4096
+            : 1024;
         hardwareSampleRateLabel_->setText(
-            tr("%1 MHz（1024 点复数 FFT Span）").arg(rateText));
+            tr("%1 MHz（%2 点复数 FFT Span）").arg(rateText).arg(activeDmaBins));
     }
 
     updateSpanPlanFromHardware();
+    updateRbwPlanFromHardware();
     updateRbwLabel();
     updateRealtimeLabels();
     syncMenuStates();
@@ -4726,6 +4821,72 @@ void MainWindow::updateSpanPlanFromHardware()
     spanPlanCombo_->setCurrentIndex(index);
 }
 
+void MainWindow::applyRbwPlan(const int index)
+{
+    if (!rbwPlanCombo_ || !cicRateSpin_ || !hbLevelSpin_ || index < 0) {
+        return;
+    }
+    const int planIndex = rbwPlanCombo_->itemData(index).toInt();
+    if (planIndex < 0 || static_cast<std::size_t>(planIndex) >= rbwPlans_.size()) {
+        return;
+    }
+    const RbwPlan& plan = rbwPlans_[static_cast<std::size_t>(planIndex)];
+    {
+        const QSignalBlocker cicBlocker(cicRateSpin_);
+        const QSignalBlocker hbBlocker(hbLevelSpin_);
+        cicRateSpin_->setValue(static_cast<int>(plan.cicRate));
+        hbLevelSpin_->setValue(static_cast<int>(plan.hbLevel));
+    }
+    dmaFftSize_ = (plan.fftPoints == 4096U) ? 4096 : 1024;
+    if (fftSizeCombo_) {
+        const QSignalBlocker fftBlocker(fftSizeCombo_);
+        const int fftIdx = fftSizeCombo_->findData(dmaFftSize_);
+        if (fftIdx >= 0) {
+            fftSizeCombo_->setCurrentIndex(fftIdx);
+        }
+    }
+    updateHardwareUiState();
+    applyNonFrequencySourceConfiguration();
+}
+
+void MainWindow::updateRbwPlanFromHardware()
+{
+    if (!rbwPlanCombo_ || !cicRateSpin_ || !hbLevelSpin_) {
+        return;
+    }
+    const auto cic = static_cast<std::uint16_t>(cicRateSpin_->value());
+    const auto hb = static_cast<std::uint8_t>(hbLevelSpin_->value());
+    const std::uint32_t bins = (fftSizeCombo_ && fftSizeCombo_->currentData().toInt() == 4096)
+        ? 4096U
+        : 1024U;
+
+    int matchIndex = -1;
+    for (std::size_t i = 0; i < rbwPlans_.size(); ++i) {
+        const RbwPlan& p = rbwPlans_[i];
+        if (p.fftPoints == bins && p.cicRate == cic && p.hbLevel == hb) {
+            matchIndex = static_cast<int>(i);
+            break;
+        }
+    }
+
+    const QSignalBlocker blocker(rbwPlanCombo_);
+    while (rbwPlanCombo_->count() > static_cast<int>(rbwPlans_.size())) {
+        rbwPlanCombo_->removeItem(rbwPlanCombo_->count() - 1);
+    }
+    if (matchIndex >= 0) {
+        rbwPlanCombo_->setCurrentIndex(matchIndex);
+    } else {
+        const double spanHz = plDecimatedSampleRateHz(cic, hb);
+        const double rbwHz = spanHz / static_cast<double>(bins) * windowEnbwFactor(4U);
+        rbwPlanCombo_->addItem(
+            tr("自定义 %1 (%2 · %3点)")
+                .arg(formatFrequency(rbwHz), formatFrequency(spanHz))
+                .arg(bins),
+            -1);
+        rbwPlanCombo_->setCurrentIndex(rbwPlanCombo_->count() - 1);
+    }
+}
+
 void MainWindow::updateRbwLabel()
 {
     if (!rbwLabel_) {
@@ -4740,7 +4901,7 @@ void MainWindow::updateRbwLabel()
                 static_cast<std::uint16_t>(cicRateSpin_->value()),
                 static_cast<std::uint8_t>(hbLevelSpin_->value()));
         }
-        bins = 1024;
+        bins = (fftSizeCombo_ && fftSizeCombo_->currentData().toInt() == 4096) ? 4096 : 1024;
     } else if (isReplaySource()) {
         const ConstSpectrumFramePtr frame = plot_ ? plot_->frame()
                                                   : ConstSpectrumFramePtr {};
@@ -4792,7 +4953,7 @@ void MainWindow::updateRealtimeLabels()
             ? static_cast<std::uint8_t>(std::clamp(overlapModeCombo_->currentData().toInt(), 0, 3))
             : kPlOverlapModeAuto;
         spanHz = plDecimatedSampleRateHz(cic, hb);
-        binCount = 1024U;
+        binCount = (fftSizeCombo_ && fftSizeCombo_->currentData().toInt() == 4096) ? 4096U : 1024U;
         overlapPct = effectiveOverlapPercent(cic, hb, mode);
     } else if (isReplay && latest) {
         spanHz = latest->metadata.spanHz;

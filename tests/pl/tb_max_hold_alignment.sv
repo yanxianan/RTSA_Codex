@@ -46,6 +46,7 @@ fft_max_hold #(
     .s_axis_tready    (s_tready),
     .s_axis_tlast     (s_tlast),
     .hold_frames_cfg  (hold_frames_cfg),
+    .fft_points_cfg   (16'd1024),
     .m_axis_tdata     (m_tdata),
     .m_axis_tvalid    (m_tvalid),
     .m_axis_tready    (m_tready),

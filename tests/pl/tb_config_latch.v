@@ -29,6 +29,8 @@ reg [15:0] shadow_cic_rate = 16'd8;
 reg [7:0]  shadow_cic_trunc = 8'd31;
 reg [2:0]  shadow_hb_level = 3'd2;
 reg [15:0] shadow_max_hold_frames = 16'd80;
+reg [1:0]  shadow_overlap_mode = 2'd0;
+reg [1:0]  shadow_fft_size_mode = 2'd0;
 
 wire [63:0] active_center_freq_hz;
 wire [63:0] active_span_hz;
@@ -43,6 +45,8 @@ wire [15:0] active_cic_rate;
 wire [7:0]  active_cic_trunc;
 wire [2:0]  active_hb_level;
 wire [15:0] active_max_hold_frames;
+wire [1:0]  active_overlap_mode;
+wire [1:0]  active_fft_size_mode;
 wire cfg_hold;
 wire datapath_reset;
 wire cic_cfg_valid;
@@ -107,6 +111,9 @@ pl_config_latch dut (
     .shadow_cic_trunc           (shadow_cic_trunc),
     .shadow_hb_level            (shadow_hb_level),
     .shadow_max_hold_frames     (shadow_max_hold_frames),
+    .shadow_nco_word            (48'd0),
+    .shadow_overlap_mode        (shadow_overlap_mode),
+    .shadow_fft_size_mode       (shadow_fft_size_mode),
     .active_center_freq_hz      (active_center_freq_hz),
     .active_span_hz             (active_span_hz),
     .active_trace_mode          (active_trace_mode),
@@ -120,6 +127,9 @@ pl_config_latch dut (
     .active_cic_trunc           (active_cic_trunc),
     .active_hb_level            (active_hb_level),
     .active_max_hold_frames     (active_max_hold_frames),
+    .active_nco_word            (),
+    .active_overlap_mode        (active_overlap_mode),
+    .active_fft_size_mode       (active_fft_size_mode),
     .cfg_hold                   (cfg_hold),
     .datapath_reset             (datapath_reset),
     .cic_cfg_valid              (cic_cfg_valid),
@@ -255,6 +265,24 @@ initial begin
         $error("latest pending commit did not win: center=%0d epoch=%0d",
                active_center_freq_hz, active_config_epoch);
         $fatal(1);
+    end
+
+    // 5) P3: FFT size mode change (1024 -> 4096) must be classified as hard_change.
+    frame_idle = 1'b1;
+    shadow_fft_size_mode = 2'd1;
+    shadow_config_epoch = 16'd10;
+    begin : check_fft_hard
+        integer prev_reset;
+        prev_reset = reset_cycles;
+        do_commit();
+        fail_if_busy_too_long();
+        repeat (2) @(negedge clk);
+        if (active_fft_size_mode !== 2'd1 || active_config_epoch !== 16'd10
+            || (reset_cycles - prev_reset) < 32) begin
+            $error("fft_size_mode hard change mismatch: mode=%0d epoch=%0d dreset=%0d",
+                   active_fft_size_mode, active_config_epoch, reset_cycles - prev_reset);
+            $fatal(1);
+        end
     end
 
     if (errors == 0) begin

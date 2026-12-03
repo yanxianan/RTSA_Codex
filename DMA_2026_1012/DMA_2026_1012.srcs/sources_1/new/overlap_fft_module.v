@@ -23,8 +23,11 @@ module overlap_fft_module (
     // 最大保持累积的FFT帧数，配置为0时按1帧处理。
     input  wire [15:0]  max_hold_frames_cfg,
 
-    // 相邻帧重叠点数。窄带默认768（75%重叠）；CIC旁路宽带模式使用0，
-    // 避免满速时帧控制器读不完一帧而被动丢帧。
+    // 当前FFT点数（1024 或 4096）以及4096点使能标志。
+    input  wire         fft_4096_en,
+    input  wire [15:0]  fft_points_cfg,
+
+    // 相邻帧重叠点数（按当前 fft_points_cfg 计算：0 / N/2 / 3N/4）。
     input  wire [15:0]  overlap_ratio_cfg,
 
     // 最大保持后的频谱输出，送往DMA数据通路。
@@ -63,8 +66,8 @@ frame_ctrl_v3 u_frame_ctrl (
     .r_rst             (!rst_n),
     .r_clk             (clk),
 
-    // 每帧1024点。窄带768点重叠；宽带直通时由上层配置为0。
-    .frame_width_reg   (16'd1024),
+    // 每帧1024或4096点，由上层按 0x250 FFT_SIZE_MODE 驱动。
+    .frame_width_reg   (fft_points_cfg),
     .overlap_ratio_reg (overlap_ratio_cfg),
 
     .in_valid          (data_in_valid && source_enabled && rst_n),
@@ -86,6 +89,7 @@ wire        window_last;
 window_rom u_window_rom (
     .clk            (clk),
     .rst            (!rst_n),
+    .fft_4096_en    (fft_4096_en),
     .data_in        (frame_data),
     .data_in_valid  (frame_valid),
     .data_out       (window_data),
@@ -101,10 +105,11 @@ wire        fft_result_wen;
 wire [63:0] fft_result_data;
 
 xfft_1024 #(
-    .FFT_POINTS (1024)
+    .FFT_POINTS (4096)
 ) u_xfft_1024 (
     .rst                  (!rst_n),
     .clk                  (clk),
+    .fft_4096_en          (fft_4096_en),
     .overlap_wen          (window_valid),
     .overlap_data         (window_data),
     .m_axis_data_tready   (fft_raw_tready),
@@ -122,7 +127,7 @@ xfft_1024 #(
 // -------------------------------------------------------------------------
 // 最大保持模块向FFT提供fft_raw_tready，因此FFT只会在后级能够接收时前进。
 fft_max_hold #(
-    .FFT_POINTS (1024)
+    .FFT_POINTS (4096)
 ) u_fft_max_hold (
     .clk               (clk),
     .rst               (!rst_n),
@@ -131,6 +136,7 @@ fft_max_hold #(
     .s_axis_tready     (fft_raw_tready),
     .s_axis_tlast      (fft_raw_tlast),
     .hold_frames_cfg   (max_hold_frames_cfg),
+    .fft_points_cfg    (fft_points_cfg),
     .m_axis_tdata      (m_axis_data_tdata),
     .m_axis_tvalid     (m_axis_data_tvalid),
     .m_axis_tready     (m_axis_data_tready),

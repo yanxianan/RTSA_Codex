@@ -1,17 +1,21 @@
 `timescale 1ns / 1ps
 
-// 1024-point FFT wrapper with whole-frame admission control.
+// Variable-length (1024 / 4096) FFT wrapper with whole-frame admission control.
 //
-// Admission is decided by the local fifo_occupancy counter below, not by the
-// FIFO's programmable-full flag: the shipped IP instance asserts prog_full at
-// 2047 of 2048 entries, which cannot reserve a 1024-beat frame. The counter is
-// exact because every write and read is one accepted beat on this clock, so
-// the admission rule stays correct even if the IP threshold is regenerated.
+// 1. Replaces the legacy 2048-entry locked fifo_generator_1 with a pure-Verilog
+//    8192x64 synchronous FWFT BRAM FIFO so a complete 4096-point frame can be
+//    admitted and buffered cleanly.
+// 2. Drives xfft_0 (configured with max transform_length = 4096 and
+//    run_time_configurable_transform_length = true) via its 24-bit config word:
+//      - 1024 pt: NFFT=10, FWD=1, SCALE_SCH=12'b00_01_01_01_01_01 (/32, shift 5)
+//      - 4096 pt: NFFT=12, FWD=1, SCALE_SCH=12'b01_01_01_01_01_10 (/128, shift 7)
+//    Config is handshaked immediately after reset before any data beat is sent.
 module xfft_1024 #(
     parameter integer FFT_POINTS = 1024
 )(
     input  wire         rst,
     input  wire         clk,
+    input  wire         fft_4096_en,
 
     input  wire         overlap_wen,
     input  wire [63:0]  overlap_data,
@@ -26,99 +30,124 @@ module xfft_1024 #(
     // High only when the complete next input frame can be buffered.
     output wire         frame_can_accept,
 
-    // This should remain low.  If set, the FIFO configuration or admission
-    // threshold does not reserve enough room for a complete frame.
+    // Sticky overflow flag (should remain 0).
     output reg          fifo_overflow_sticky
 );
 
-wire        prog_full;
-wire        full;
-wire        prog_empty;
-wire        almost_empty;
-wire        empty;
-wire        wr_rst_busy;
-wire        rd_rst_busy;
-wire [63:0] fifo_dout;
+localparam integer FIFO_DEPTH = 8192;
+localparam integer PTR_WIDTH  = 13;
 
-wire        s_axis_config_tready;
-wire        s_axis_data_tvalid;
-wire        s_axis_data_tready;
-wire        s_axis_data_tlast;
-wire        fifo_rd_en;
-wire        fifo_wr_en;
+wire [15:0] active_fft_points = fft_4096_en ? 16'd4096 : 16'd1024;
 
-// Whole-frame admission uses a local occupancy counter rather than the FIFO's
-// programmable-full flag.  The IP instance ships with prog_full asserting at
-// 2047 of 2048 entries, i.e. one free slot, which cannot guarantee room for a
-// 1024-beat frame.  The counter below is exact because every write and read is
-// a single accepted beat on this clock.
-localparam integer FIFO_DEPTH = 2048;
-reg [11:0] fifo_occupancy;
+// ---------------------------------------------------------------------------
+// 8192x64 synchronous FWFT BRAM FIFO (1-word skid/output register)
+// ---------------------------------------------------------------------------
+(* ram_style = "block" *) reg [63:0] fifo_mem [0:FIFO_DEPTH-1];
+reg [PTR_WIDTH-1:0] wr_ptr;
+reg [PTR_WIDTH-1:0] rd_ptr;
+reg [PTR_WIDTH:0]   mem_count; // 0..8192
+
+reg [63:0]          out_reg;
+reg                 out_valid;
+
+// Total buffered words = mem_count + out_valid.
+wire [PTR_WIDTH:0]  total_occupancy = mem_count + {{PTR_WIDTH{1'b0}}, out_valid};
+wire                fifo_full       = (mem_count == FIFO_DEPTH[PTR_WIDTH:0]);
+wire                fifo_wr_en      = overlap_wen && !fifo_full;
+
+// Handshake config word once after reset before streaming data into xfft_0.
+reg                 config_done;
+wire                s_axis_config_tready;
+wire                s_axis_config_tvalid = !rst && !config_done;
+wire [23:0]         s_axis_config_tdata  = fft_4096_en
+                                           ? {3'b000, 12'b01_01_01_01_01_10, 1'b1, 3'b000, 5'd12}
+                                           : {3'b000, 12'b00_01_01_01_01_01, 1'b1, 3'b000, 5'd10};
 
 always @(posedge clk) begin
-    if (rst)
-        fifo_occupancy <= 12'd0;
-    else if (fifo_wr_en && !fifo_rd_en)
-        fifo_occupancy <= fifo_occupancy + 1'b1;
-    else if (!fifo_wr_en && fifo_rd_en)
-        fifo_occupancy <= fifo_occupancy - 1'b1;
+    if (rst) begin
+        config_done <= 1'b0;
+    end else if (s_axis_config_tvalid && s_axis_config_tready) begin
+        config_done <= 1'b1;
+    end
 end
 
-// High only when the complete next input frame can be buffered.
-assign frame_can_accept = !rst && !full && !wr_rst_busy && !rd_rst_busy &&
-                          (fifo_occupancy <= (FIFO_DEPTH - FFT_POINTS));
+wire s_axis_data_tready;
+wire s_axis_data_tvalid = config_done && out_valid;
+wire data_transfer      = s_axis_data_tvalid && s_axis_data_tready;
 
-assign fifo_wr_en = overlap_wen && !full && !wr_rst_busy;
+// Refill out_reg from BRAM whenever out_reg is empty or being consumed this cycle.
+wire need_refill = !out_valid || data_transfer;
+wire mem_rd_en   = need_refill && (mem_count != {(PTR_WIDTH+1){1'b0}});
+
+always @(posedge clk) begin
+    if (fifo_wr_en) begin
+        fifo_mem[wr_ptr] <= overlap_data;
+    end
+    if (mem_rd_en) begin
+        out_reg <= fifo_mem[rd_ptr];
+    end
+end
+
+always @(posedge clk) begin
+    if (rst) begin
+        wr_ptr    <= {PTR_WIDTH{1'b0}};
+        rd_ptr    <= {PTR_WIDTH{1'b0}};
+        mem_count <= {(PTR_WIDTH+1){1'b0}};
+        out_valid <= 1'b0;
+    end else begin
+        if (fifo_wr_en)
+            wr_ptr <= wr_ptr + 1'b1;
+        if (mem_rd_en)
+            rd_ptr <= rd_ptr + 1'b1;
+
+        case ({fifo_wr_en, mem_rd_en})
+            2'b10:   mem_count <= mem_count + 1'b1;
+            2'b01:   mem_count <= mem_count - 1'b1;
+            default: mem_count <= mem_count;
+        endcase
+
+        if (mem_rd_en)
+            out_valid <= 1'b1;
+        else if (data_transfer)
+            out_valid <= 1'b0;
+    end
+end
+
+assign frame_can_accept = !rst && !fifo_full &&
+                          (total_occupancy <= (FIFO_DEPTH[PTR_WIDTH:0] - active_fft_points[PTR_WIDTH:0]));
 
 always @(posedge clk) begin
     if (rst)
         fifo_overflow_sticky <= 1'b0;
-    else if (overlap_wen && (full || wr_rst_busy))
+    else if (overlap_wen && fifo_full)
         fifo_overflow_sticky <= 1'b1;
 end
 
-fifo_generator_1 fft_fifo_u (
-    .clk          (clk),
-    .srst         (rst),
-    .wr_en        (fifo_wr_en),
-    .din          (overlap_data),
-    .prog_full    (prog_full),
-    .full         (full),
-    .rd_en        (fifo_rd_en),
-    .dout         (fifo_dout),
-    .prog_empty   (prog_empty),
-    .almost_empty (almost_empty),
-    .empty        (empty),
-    .wr_rst_busy  (wr_rst_busy),
-    .rd_rst_busy  (rd_rst_busy)
-);
-
+// ---------------------------------------------------------------------------
+// FFT input TLAST generation and xfft_0 instance
+// ---------------------------------------------------------------------------
 reg [15:0] fft_input_count;
-
-assign s_axis_data_tvalid = !empty && !rd_rst_busy;
-assign fifo_rd_en         = s_axis_data_tvalid && s_axis_data_tready;
-assign s_axis_data_tlast  = s_axis_data_tvalid &&
-                            (fft_input_count == (FFT_POINTS - 1));
+wire s_axis_data_tlast = s_axis_data_tvalid &&
+                         (fft_input_count == (active_fft_points - 16'd1));
 
 always @(posedge clk) begin
     if (rst)
         fft_input_count <= 16'd0;
-    else if (fifo_rd_en) begin
-        if (fft_input_count == (FFT_POINTS - 1))
+    else if (data_transfer) begin
+        if (fft_input_count == (active_fft_points - 16'd1))
             fft_input_count <= 16'd0;
         else
-            fft_input_count <= fft_input_count + 1'b1;
+            fft_input_count <= fft_input_count + 16'd1;
     end
 end
 
 xfft_0 u1_xfft_0 (
     .aclk                     (clk),
     .aresetn                  (!rst),
-    .s_axis_config_tdata      ({15'b000000101010101, 1'b1,
-                                3'b000, 5'b01010}),
-    .s_axis_config_tvalid     (1'b1),
+    .s_axis_config_tdata      (s_axis_config_tdata),
+    .s_axis_config_tvalid     (s_axis_config_tvalid),
     .s_axis_config_tready     (s_axis_config_tready),
-    .s_axis_data_tdata        (fifo_dout),
+    .s_axis_data_tdata        (out_reg),
     .s_axis_data_tvalid       (s_axis_data_tvalid),
     .s_axis_data_tready       (s_axis_data_tready),
     .s_axis_data_tlast        (s_axis_data_tlast),
@@ -141,14 +170,13 @@ always @(posedge clk) begin
     end
 end
 
-// Internal counters retained for hardware debug.
 reg [31:0] fft_in_frame_num;
 reg [31:0] fft_out_frame_num;
 
 always @(posedge clk) begin
     if (rst)
         fft_in_frame_num <= 32'd0;
-    else if (s_axis_data_tlast && s_axis_data_tvalid && s_axis_data_tready)
+    else if (s_axis_data_tlast && data_transfer)
         fft_in_frame_num <= fft_in_frame_num + 1'b1;
 end
 

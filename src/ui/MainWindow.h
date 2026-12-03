@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/FramePool.h"
+#include "core/RealtimeMetrics.h"
 #include "core/SpectrumPipeline.h"
 #include "sources/ISimulationConfigurable.h"
 #include "sources/ISpectrumSource.h"
@@ -10,9 +11,10 @@
 #include <QFutureWatcher>
 #include <QMainWindow>
 
-#include <cstdint>
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 class QAction;
 class QActionGroup;
@@ -105,6 +107,8 @@ private slots:
     void applyWaterfallSettings();
     void applySpanPlan(int index);
     void updateSpanPlanFromHardware();
+    void applyRbwPlan(int index);
+    void updateRbwPlanFromHardware();
     void updateRbwLabel();
     void updateRealtimeLabels();
     void markerToCenter();
@@ -188,6 +192,8 @@ private:
     QComboBox* spanPlanCombo_ = nullptr;
     QWidget* spanPlanRow_ = nullptr;
     QWidget* spanPlanLabel_ = nullptr;
+    QComboBox* rbwPlanCombo_ = nullptr;
+    QWidget* rbwPlanLabel_ = nullptr;
     QLabel* rbwLabel_ = nullptr;
     QLabel* realtimePoiLabel_ = nullptr;
     QWidget* realtimePoiRowLabel_ = nullptr;
@@ -351,6 +357,9 @@ private:
     QString replayPath_;
     bool replayGeometrySynced_ = false;
     int lastDmaMode_ = 1;
+    int simFftSize_ = 16384;
+    int dmaFftSize_ = 1024;
+    std::vector<RbwPlan> rbwPlans_;
 
     std::uint64_t lastDisplayedPublicationSequence_ = 0;
     std::uint64_t lastLatencyPublicationSequence_ = 0;

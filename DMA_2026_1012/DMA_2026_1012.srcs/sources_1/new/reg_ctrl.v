@@ -60,6 +60,7 @@ module reg_ctrl (
     output wire [15:0]  cfg_config_epoch,
     output wire [47:0]  cfg_nco_word,
     output wire [1:0]   cfg_overlap_mode,
+    output wire [1:0]   cfg_fft_size_mode,
     output wire         config_commit_pulse,
 
     // 只读数据通路状态（0x4E/0x4F/0x50）。
@@ -135,6 +136,7 @@ axi_bram_ctrl u_axi_bram_ctrl (
     .cfg_config_epoch    (cfg_config_epoch),
     .cfg_nco_word        (cfg_nco_word),
     .cfg_overlap_mode    (cfg_overlap_mode),
+    .cfg_fft_size_mode   (cfg_fft_size_mode),
     .config_commit_pulse (config_commit_pulse)
 );
 

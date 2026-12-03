@@ -106,6 +106,7 @@ spectrum_frame_builder #(
     .cfg_cal_offset_q16_16 (cfg_cal_offset_q16_16),
     .cfg_config_epoch    (cfg_config_epoch),
     .cfg_hold            (cfg_hold),
+    .cfg_bin_count       (16'd1024),
     .cfg_overlap_percent (16'd75),
     .cfg_gap_count       (32'd0),
     .s_frame_fft_count   (16'd1),

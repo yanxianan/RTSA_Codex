@@ -45,6 +45,7 @@ PlConfig makePlConfig(const DmaSourceConfig& config)
     plConfig.hbLevel = config.hbLevel;
     plConfig.maxHoldFrames = config.maxHoldFrames;
     plConfig.overlapMode = config.overlapMode;
+    plConfig.fftSizeMode = plFftSizeModeForBins(static_cast<std::uint32_t>(config.binCount));
     plConfig.ddsFrequencyHz = config.ddsFrequencyHz;
     // Keep the hardware NCO and the frame-header centre frequency in lockstep
     // even if a caller only updates centerFrequencyHz.  In DDS mode the centre
@@ -422,13 +423,16 @@ void DmaSpectrumSource::run()
                 candidate = config_;
             }
 
+            const bool frameSizeChanged =
+                candidate.frameBytes != 0U && candidate.frameBytes != config.frameBytes;
             bool configWritten = false;
+            if (frameSizeChanged) {
+                // Switching 1024 <-> 4096 changes DMA transfer length (2128 <-> 8272 B).
+                // Stop DMA, commit new PL FFT size, update driver frame_size, then restart.
+                ::ioctl(fd, RTSA_IOC_STOP);
+            }
             if (plRegisters.isOpen()) {
                 const PlConfig plConfig = makePlConfig(candidate);
-                // Stage + commit only. The PL takes the atomic snapshot and
-                // applies it at the next frame boundary. The DMA descriptor
-                // ring is intentionally not touched: no STOP, no START, no
-                // reallocation, no loss of the streaming context.
                 configWritten = plRegisters.writeConfig(plConfig);
 
                 if (configWritten) {
@@ -441,6 +445,20 @@ void DmaSpectrumSource::run()
             } else if (!runtimeUioWarningLogged) {
                 runtimeUioWarningLogged = true;
                 qWarning("[DMA] 运行中修改参数，但 PL 寄存器窗口不可用（UIO 与 /dev/mem 都失败）；配置无法即时下发");
+            }
+            if (frameSizeChanged) {
+                __u32 newFrameBytes = configWritten ? candidate.frameBytes : config.frameBytes;
+                if (::ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &newFrameBytes) < 0) {
+                    qWarning("[DMA] 切换帧长 RTSA_IOC_SET_FRAME_SIZE(%u) 失败: %s",
+                             newFrameBytes, strerror(errno));
+                    configWritten = false;
+                }
+                if (::ioctl(fd, RTSA_IOC_START) < 0) {
+                    qCritical("[DMA] 切换帧长后重启 RTSA_IOC_START 失败: %s", strerror(errno));
+                    break;
+                }
+                qInfo("[DMA] 已完成 FFT 点数/帧长切换: bins=%zu, frame_bytes=%u",
+                      candidate.binCount, newFrameBytes);
             }
 
             if (configWritten) {

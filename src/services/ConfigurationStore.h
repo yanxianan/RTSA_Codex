@@ -17,6 +17,7 @@ struct AppSettings {
     int dmaCicRate = 8;
     int dmaHbLevel = 2;
     int dmaOverlapMode = 0; // 0=Auto, 1=0%, 2=50%, 3=75%
+    int dmaFftSize = 1024;  // 1024 or 4096
     double sourceFrameRate = 200.0;
     bool unthrottled = false;
     double noiseFloorDbfs = -110.0;
