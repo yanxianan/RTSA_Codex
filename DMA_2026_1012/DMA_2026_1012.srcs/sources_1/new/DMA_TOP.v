@@ -32,16 +32,7 @@ module DMA_TOP (
     output wire [11:0]  reg_addr,
     output wire         reg_wr_en,
     output wire         reg_rd_en,
-    output wire [15:0]  reg_data,
-
-    // RFDC NCO RTS：接到 usp_rf_data_converter 的 NCO 实时信号端口。
-    input  wire         adc_clk,
-    output wire [47:0]  adc0_nco_freq,
-    output wire         adc0_nco_update,
-    output wire         adc0_nco_phase_reset,
-    output wire [47:0]  adc1_nco_freq,
-    output wire         adc1_nco_update,
-    output wire         adc1_nco_phase_reset
+    output wire [15:0]  reg_data
 );
 
 // -----------------------------------------------------------------------------
@@ -83,6 +74,21 @@ wire        m11_axis_tready;
 // -----------------------------------------------------------------------------
 // logic_top送往Block Design中FIFO/DMA的数据。
 // -----------------------------------------------------------------------------
+// RFDC NCO RTS：wrapper 与 logic_top 之间的内部连线（不作为封装引脚）。
+wire        adc_clk;
+wire [47:0] adc0_nco_freq;
+wire [17:0] adc0_nco_phase;
+wire        adc0_nco_phase_reset;
+wire        adc0_nco_update_en;
+wire        adc0_nco_update_req;
+wire        adc0_nco_update_busy;
+wire [47:0] adc1_nco_freq;
+wire [17:0] adc1_nco_phase;
+wire        adc1_nco_phase_reset;
+wire        adc1_nco_update_en;
+wire        adc1_nco_update_req;
+wire        adc1_nco_update_busy;
+
 wire [63:0] m_axis_data_tdata;
 wire [7:0]  m_axis_data_tkeep;
 wire        m_axis_data_tvalid;
@@ -148,7 +154,22 @@ AXI_DMA_wrapper u0_AXI_DMA_wrapper (
     .s_axis_tkeep_0            (m_axis_data_tkeep),
     .s_axis_tlast_0            (m_axis_data_tlast),
     .s_axis_tready_0           (m_axis_data_tready),
-    .s_axis_tvalid_0           (m_axis_data_tvalid)
+    .s_axis_tvalid_0           (m_axis_data_tvalid),
+
+    // RFDC NCO RTS：频率字/更新握手由 logic_top 驱动，busy 与 clk_adc 回送。
+    .adc_clk                   (adc_clk),
+    .adc0_nco_freq             (adc0_nco_freq),
+    .adc0_nco_phase            (adc0_nco_phase),
+    .adc0_nco_phase_reset      (adc0_nco_phase_reset),
+    .adc0_nco_update_en        (adc0_nco_update_en),
+    .adc0_nco_update_req       (adc0_nco_update_req),
+    .adc0_nco_update_busy      (adc0_nco_update_busy),
+    .adc1_nco_freq             (adc1_nco_freq),
+    .adc1_nco_phase            (adc1_nco_phase),
+    .adc1_nco_phase_reset      (adc1_nco_phase_reset),
+    .adc1_nco_update_en        (adc1_nco_update_en),
+    .adc1_nco_update_req       (adc1_nco_update_req),
+    .adc1_nco_update_busy      (adc1_nco_update_busy)
 );
 
 // -----------------------------------------------------------------------------
@@ -195,11 +216,17 @@ logic_top u0_logic_top (
 
     .clk_adc                   (adc_clk),
     .nco0_freq_word            (adc0_nco_freq),
-    .nco0_update               (adc0_nco_update),
+    .nco0_phase                (adc0_nco_phase),
     .nco0_phase_reset          (adc0_nco_phase_reset),
+    .nco0_update_en            (adc0_nco_update_en),
+    .nco0_update_req           (adc0_nco_update_req),
+    .nco0_update_busy          (adc0_nco_update_busy),
     .nco1_freq_word            (adc1_nco_freq),
-    .nco1_update               (adc1_nco_update),
-    .nco1_phase_reset          (adc1_nco_phase_reset)
+    .nco1_phase                (adc1_nco_phase),
+    .nco1_phase_reset          (adc1_nco_phase_reset),
+    .nco1_update_en            (adc1_nco_update_en),
+    .nco1_update_req           (adc1_nco_update_req),
+    .nco1_update_busy          (adc1_nco_update_busy)
 );
 
 endmodule

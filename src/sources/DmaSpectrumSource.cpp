@@ -1,4 +1,5 @@
 #include "sources/DmaSpectrumSource.h"
+#include "core/NcoFrequency.h"
 #include "core/PlRegisterMap.h"
 #include "core/SpectrumFrameCodec.h"
 #include "rtsa_dma_uapi.h"
@@ -44,7 +45,19 @@ PlConfig makePlConfig(const DmaSourceConfig& config)
     plConfig.hbLevel = config.hbLevel;
     plConfig.maxHoldFrames = config.maxHoldFrames;
     plConfig.ddsFrequencyHz = config.ddsFrequencyHz;
-    plConfig.ncoFrequencyWord = config.ncoFrequencyWord;
+    // Keep the hardware NCO and the frame-header centre frequency in lockstep
+    // even if a caller only updates centerFrequencyHz.  In DDS mode the centre
+    // is an axis label only, so leave the configured word untouched.
+    if (config.dmaMode >= 2U) {
+        std::uint64_t word = 0U;
+        if (ncoFrequencyWord(config.centerFrequencyHz, word)) {
+            plConfig.ncoFrequencyWord = word;
+        } else {
+            plConfig.ncoFrequencyWord = config.ncoFrequencyWord;
+        }
+    } else {
+        plConfig.ncoFrequencyWord = config.ncoFrequencyWord;
+    }
     return plConfig;
 }
 

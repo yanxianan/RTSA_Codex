@@ -60,11 +60,24 @@ module logic_top (
 
     // RFDC NCO RTS：每个已使能 Tile 的 converter0 一组，两路共用同一频率字。
     output wire [47:0]  nco0_freq_word,
-    output wire         nco0_update,
+    output wire [17:0]  nco0_phase,
     output wire         nco0_phase_reset,
+    output wire         nco0_update_en,
+    output wire         nco0_update_req,
+    input  wire         nco0_update_busy,
     output wire [47:0]  nco1_freq_word,
-    output wire         nco1_update,
-    output wire         nco1_phase_reset
+    output wire [17:0]  nco1_phase,
+    output wire         nco1_phase_reset,
+    output wire         nco1_update_en,
+    output wire         nco1_update_req,
+    input  wire         nco1_update_busy
+);
+
+// RFDC 的 clk_adc0 是 IP 输出，进入 PL 逻辑前先过 BUFG。
+wire clk_adc_buf;
+BUFG u_clk_adc_buf (
+    .I (clk_adc),
+    .O (clk_adc_buf)
 );
 
 wire [47:0] cfg_nco_word;
@@ -79,30 +92,34 @@ wire        nco_timeout = nco_timeout0 | nco_timeout1;
 // 两个 Tile 共用同一个中心频率，因此共用 active_nco_word。
 // -----------------------------------------------------------------------------
 nco_port_driver u_nco_tile0 (
-    .clk            (logic_clk),
-    .rst            (!r_rst),
-    .clk_adc        (clk_adc),
-    .nco_word       (active_nco_word),
-    .nco_freq_out   (nco0_freq_word),
-    .nco_update_en  (nco0_update),
-    .busy           (nco_busy0),
-    .timeout        (nco_timeout0)
+    .clk               (logic_clk),
+    .rst               (!r_rst),
+    .clk_adc           (clk_adc_buf),
+    .nco_word          (active_nco_word),
+    .nco_update_busy   (nco0_update_busy),
+    .nco_freq_out      (nco0_freq_word),
+    .nco_phase_out     (nco0_phase),
+    .nco_phase_rst     (nco0_phase_reset),
+    .nco_update_en     (nco0_update_en),
+    .nco_update_req    (nco0_update_req),
+    .busy              (nco_busy0),
+    .timeout           (nco_timeout0)
 );
 
 nco_port_driver u_nco_tile1 (
-    .clk            (logic_clk),
-    .rst            (!r_rst),
-    .clk_adc        (clk_adc),
-    .nco_word       (active_nco_word),
-    .nco_freq_out   (nco1_freq_word),
-    .nco_update_en  (nco1_update),
-    .busy           (nco_busy1),
-    .timeout        (nco_timeout1)
+    .clk               (logic_clk),
+    .rst               (!r_rst),
+    .clk_adc           (clk_adc_buf),
+    .nco_word          (active_nco_word),
+    .nco_update_busy   (nco1_update_busy),
+    .nco_freq_out      (nco1_freq_word),
+    .nco_phase_out     (nco1_phase),
+    .nco_phase_rst     (nco1_phase_reset),
+    .nco_update_en     (nco1_update_en),
+    .nco_update_req    (nco1_update_req),
+    .busy              (nco_busy1),
+    .timeout           (nco_timeout1)
 );
-
-// 相位复位保持无效：每次更新只改频率、不改相位，频谱不会跳相。
-assign nco0_phase_reset = 1'b0;
-assign nco1_phase_reset = 1'b0;
 
 // -----------------------------------------------------------------------------
 // PS下发给频谱处理模块的配置。

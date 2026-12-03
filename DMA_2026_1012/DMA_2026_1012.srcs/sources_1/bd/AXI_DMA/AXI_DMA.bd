@@ -1,7 +1,7 @@
 {
   "design": {
     "design_info": {
-      "boundary_crc": "0x726F15CDB1304F3B",
+      "boundary_crc": "0x7EF988873343300B",
       "device": "xczu47dr-ffve1156-2-i",
       "gen_directory": "../../../../DMA_2026_1012.gen/sources_1/bd/AXI_DMA",
       "name": "AXI_DMA",
@@ -409,6 +409,67 @@
           "POLARITY": {
             "value": "ACTIVE_LOW",
             "value_src": "const_prop"
+          }
+        }
+      },
+      "adc0_nco_freq": {
+        "direction": "I",
+        "left": "47",
+        "right": "0"
+      },
+      "adc0_nco_phase": {
+        "direction": "I",
+        "left": "17",
+        "right": "0"
+      },
+      "adc0_nco_phase_reset": {
+        "direction": "I"
+      },
+      "adc0_nco_update_en": {
+        "direction": "I"
+      },
+      "adc0_nco_update_req": {
+        "direction": "I"
+      },
+      "adc0_nco_update_busy": {
+        "direction": "O"
+      },
+      "adc1_nco_freq": {
+        "direction": "I",
+        "left": "47",
+        "right": "0"
+      },
+      "adc1_nco_phase": {
+        "direction": "I",
+        "left": "17",
+        "right": "0"
+      },
+      "adc1_nco_phase_reset": {
+        "direction": "I"
+      },
+      "adc1_nco_update_en": {
+        "direction": "I"
+      },
+      "adc1_nco_update_req": {
+        "direction": "I"
+      },
+      "adc1_nco_update_busy": {
+        "direction": "O"
+      },
+      "adc_clk": {
+        "direction": "O",
+        "parameters": {
+          "CLK_DOMAIN": {
+            "value": "AXI_DMA_usp_rf_data_converter_0_0_clk_adc0",
+            "value_src": "default_prop"
+          },
+          "FREQ_HZ": {
+            "value": "39063000",
+            "value_src": "user_prop"
+          },
+          "PHASE": {
+            "value": "0.0",
+            "value_src": "default_prop"
           }
         }
       }
@@ -4785,6 +4846,9 @@
           "ADC_NCO_Freq10": {
             "value": "1.7"
           },
+          "ADC_NCO_RTS": {
+            "value": "true"
+          },
           "ADC_RTS": {
             "value": "true"
           },
@@ -5103,10 +5167,70 @@
           "usp_rf_data_converter_0/adc0_01_clear_ov"
         ]
       },
+      "adc0_nco_freq_1": {
+        "ports": [
+          "adc0_nco_freq",
+          "usp_rf_data_converter_0/adc0_01_nco_freq"
+        ]
+      },
+      "adc0_nco_phase_1": {
+        "ports": [
+          "adc0_nco_phase",
+          "usp_rf_data_converter_0/adc0_01_nco_phase"
+        ]
+      },
+      "adc0_nco_phase_reset_1": {
+        "ports": [
+          "adc0_nco_phase_reset",
+          "usp_rf_data_converter_0/adc0_01_nco_phase_rst"
+        ]
+      },
+      "adc0_nco_update_en_1": {
+        "ports": [
+          "adc0_nco_update_en",
+          "usp_rf_data_converter_0/adc0_01_nco_update_en"
+        ]
+      },
+      "adc0_nco_update_req_1": {
+        "ports": [
+          "adc0_nco_update_req",
+          "usp_rf_data_converter_0/adc0_nco_update_req"
+        ]
+      },
       "adc1_01_clear_ov_0_1": {
         "ports": [
           "adc1_01_clear_ov_0",
           "usp_rf_data_converter_0/adc1_01_clear_ov"
+        ]
+      },
+      "adc1_nco_freq_1": {
+        "ports": [
+          "adc1_nco_freq",
+          "usp_rf_data_converter_0/adc1_01_nco_freq"
+        ]
+      },
+      "adc1_nco_phase_1": {
+        "ports": [
+          "adc1_nco_phase",
+          "usp_rf_data_converter_0/adc1_01_nco_phase"
+        ]
+      },
+      "adc1_nco_phase_reset_1": {
+        "ports": [
+          "adc1_nco_phase_reset",
+          "usp_rf_data_converter_0/adc1_01_nco_phase_rst"
+        ]
+      },
+      "adc1_nco_update_en_1": {
+        "ports": [
+          "adc1_nco_update_en",
+          "usp_rf_data_converter_0/adc1_01_nco_update_en"
+        ]
+      },
+      "adc1_nco_update_req_1": {
+        "ports": [
+          "adc1_nco_update_req",
+          "usp_rf_data_converter_0/adc1_nco_update_req"
         ]
       },
       "axi_dma_0_s2mm_introut": {
@@ -5258,10 +5382,28 @@
           "adc0_01_over_range_0"
         ]
       },
+      "usp_rf_data_converter_0_adc0_nco_update_busy": {
+        "ports": [
+          "usp_rf_data_converter_0/adc0_nco_update_busy",
+          "adc0_nco_update_busy"
+        ]
+      },
       "usp_rf_data_converter_0_adc1_01_over_range": {
         "ports": [
           "usp_rf_data_converter_0/adc1_01_over_range",
           "adc1_01_over_range_0"
+        ]
+      },
+      "usp_rf_data_converter_0_adc1_nco_update_busy": {
+        "ports": [
+          "usp_rf_data_converter_0/adc1_nco_update_busy",
+          "adc1_nco_update_busy"
+        ]
+      },
+      "usp_rf_data_converter_0_clk_adc0": {
+        "ports": [
+          "usp_rf_data_converter_0/clk_adc0",
+          "adc_clk"
         ]
       },
       "usp_rf_data_converter_0_m00_axis_tdata": {

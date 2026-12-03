@@ -35,7 +35,7 @@
         "DAC_NCO_RTS": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "DAC_VOP_RTS": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "DAC_MTS_Variable_Fabric_Width": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
-        "ADC_NCO_RTS": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
+        "ADC_NCO_RTS": [ { "value": "true", "value_src": "user", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "ADC_DSA_RTS": [ { "value": "false", "resolve_type": "user", "format": "bool", "usage": "all" } ],
         "ADC_MTS_Variable_Fabric_Width": [ { "value": "false", "resolve_type": "user", "format": "bool", "enabled": false, "usage": "all" } ],
         "ADC0_Enable": [ { "value": "1", "resolve_type": "user", "format": "long", "enabled": false, "usage": "all" } ],
@@ -897,7 +897,7 @@
         "C_DAC_NCO_RTS": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "C_DAC_VOP_RTS": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "C_DAC_MTS_Variable_Fabric_Width": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
-        "C_ADC_NCO_RTS": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
+        "C_ADC_NCO_RTS": [ { "value": "true", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "C_ADC_DSA_RTS": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "C_ADC_MTS_Variable_Fabric_Width": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
         "C_RESERVED_2": [ { "value": "false", "resolve_type": "generated", "format": "bool", "usage": "all" } ],
@@ -1738,6 +1738,12 @@
         "adc0_01_over_range": [ { "direction": "out" } ],
         "adc0_01_over_threshold1": [ { "direction": "out" } ],
         "adc0_01_over_threshold2": [ { "direction": "out" } ],
+        "adc0_01_nco_freq": [ { "direction": "in", "size_left": "47", "size_right": "0", "driver_value": "0" } ],
+        "adc0_01_nco_phase": [ { "direction": "in", "size_left": "17", "size_right": "0", "driver_value": "0" } ],
+        "adc0_01_nco_phase_rst": [ { "direction": "in", "driver_value": "0" } ],
+        "adc0_01_nco_update_en": [ { "direction": "in", "size_left": "5", "size_right": "0", "driver_value": "0" } ],
+        "adc0_nco_update_req": [ { "direction": "in", "driver_value": "0" } ],
+        "adc0_nco_update_busy": [ { "direction": "out" } ],
         "adc0_sysref_gate": [ { "direction": "in", "driver_value": "0" } ],
         "adc0_sync_out": [ { "direction": "out" } ],
         "adc10_pl_event": [ { "direction": "in", "driver_value": "0" } ],
@@ -1751,7 +1757,13 @@
         "adc1_01_cm_under_voltage": [ { "direction": "out" } ],
         "adc1_01_over_range": [ { "direction": "out" } ],
         "adc1_01_over_threshold1": [ { "direction": "out" } ],
-        "adc1_01_over_threshold2": [ { "direction": "out" } ]
+        "adc1_01_over_threshold2": [ { "direction": "out" } ],
+        "adc1_01_nco_freq": [ { "direction": "in", "size_left": "47", "size_right": "0", "driver_value": "0" } ],
+        "adc1_01_nco_phase": [ { "direction": "in", "size_left": "17", "size_right": "0", "driver_value": "0" } ],
+        "adc1_01_nco_phase_rst": [ { "direction": "in", "driver_value": "0" } ],
+        "adc1_01_nco_update_en": [ { "direction": "in", "size_left": "5", "size_right": "0", "driver_value": "0" } ],
+        "adc1_nco_update_req": [ { "direction": "in", "driver_value": "0" } ],
+        "adc1_nco_update_busy": [ { "direction": "out" } ]
       },
       "interfaces": {
         "s_axi": {
@@ -2110,6 +2122,19 @@
             "SYSREF_GATE": [ { "physical_name": "adc0_sysref_gate" } ]
           }
         },
+        "adc0_nco": {
+          "vlnv": "xilinx.com:interface:rfdc_nco_pins:1.0",
+          "abstraction_type": "xilinx.com:interface:rfdc_nco_pins_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "CONVERTER01_NCO_FREQ": [ { "physical_name": "adc0_01_nco_freq" } ],
+            "CONVERTER01_NCO_PHASE": [ { "physical_name": "adc0_01_nco_phase" } ],
+            "CONVERTER01_PHASE_RESET": [ { "physical_name": "adc0_01_nco_phase_rst" } ],
+            "CONVERTER01_UPDATE_EN": [ { "physical_name": "adc0_01_nco_update_en" } ],
+            "NCO_UPDATE_BUSY": [ { "physical_name": "adc0_nco_update_busy" } ],
+            "NCO_UPDATE_REQUEST": [ { "physical_name": "adc0_nco_update_req" } ]
+          }
+        },
         "adc1_rts": {
           "vlnv": "xilinx.com:interface:rfdc_rts_pins:1.0",
           "abstraction_type": "xilinx.com:interface:rfdc_rts_pins_rtl:1.0",
@@ -2127,6 +2152,19 @@
             "CONVERTER01_OVER_THRESHOLD1": [ { "physical_name": "adc1_01_over_threshold1" } ],
             "CONVERTER01_OVER_THRESHOLD2": [ { "physical_name": "adc1_01_over_threshold2" } ],
             "CONVERTER01_OVER_VOLTAGE": [ { "physical_name": "adc1_01_over_voltage" } ]
+          }
+        },
+        "adc1_nco": {
+          "vlnv": "xilinx.com:interface:rfdc_nco_pins:1.0",
+          "abstraction_type": "xilinx.com:interface:rfdc_nco_pins_rtl:1.0",
+          "mode": "slave",
+          "port_maps": {
+            "CONVERTER01_NCO_FREQ": [ { "physical_name": "adc1_01_nco_freq" } ],
+            "CONVERTER01_NCO_PHASE": [ { "physical_name": "adc1_01_nco_phase" } ],
+            "CONVERTER01_PHASE_RESET": [ { "physical_name": "adc1_01_nco_phase_rst" } ],
+            "CONVERTER01_UPDATE_EN": [ { "physical_name": "adc1_01_nco_update_en" } ],
+            "NCO_UPDATE_BUSY": [ { "physical_name": "adc1_nco_update_busy" } ],
+            "NCO_UPDATE_REQUEST": [ { "physical_name": "adc1_nco_update_req" } ]
           }
         }
       },

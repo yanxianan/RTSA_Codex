@@ -154,6 +154,10 @@ reg r1_trigger_clear_toggle, r2_trigger_clear_toggle, r3_trigger_clear_toggle;
 reg r_cic_cfg_busy, r1_cic_cfg_busy;
 (* ASYNC_REG = "TRUE" *) reg r1_config_busy, r2_config_busy;
 (* ASYNC_REG = "TRUE" *) reg [15:0] r1_active_config_epoch, r2_active_config_epoch;
+// NCO握手状态同步到AXI BRAM时钟域（logic_clk = 312.5 MHz，
+// axi_bram_clk = 100 MHz）。只用于0x248只读状态，不参与控制。
+(* ASYNC_REG = "TRUE" *) reg r1_nco_busy, r2_nco_busy;
+(* ASYNC_REG = "TRUE" *) reg r1_nco_timeout, r2_nco_timeout;
 
 // 触发状态同步到AXI BRAM时钟域。
 reg r_trigger_latched, r1_trigger_latched;
@@ -474,6 +478,10 @@ always @(posedge axi_bram_clk) begin
         r1_cic_cfg_busy <= 1'b0;
         r1_config_busy <= 1'b0;
         r2_config_busy <= 1'b0;
+        r1_nco_busy <= 1'b0;
+        r2_nco_busy <= 1'b0;
+        r1_nco_timeout <= 1'b0;
+        r2_nco_timeout <= 1'b0;
         r1_active_config_epoch <= 16'd0;
         r2_active_config_epoch <= 16'd0;
         r_trigger_latched <= 1'b0;
@@ -494,6 +502,10 @@ always @(posedge axi_bram_clk) begin
         r1_cic_cfg_busy <= r_cic_cfg_busy;
         r1_config_busy <= config_busy;
         r2_config_busy <= r1_config_busy;
+        r1_nco_busy <= nco_busy;
+        r2_nco_busy <= r1_nco_busy;
+        r1_nco_timeout <= nco_timeout;
+        r2_nco_timeout <= r1_nco_timeout;
         r1_active_config_epoch <= active_config_epoch;
         r2_active_config_epoch <= r1_active_config_epoch;
         r_trigger_latched <= trigger_latched;
@@ -550,7 +562,7 @@ always @(posedge axi_bram_clk) begin
             'h90: axi_bram_rd_dout <= r_nco_word_low;
             'h91: axi_bram_rd_dout <= {16'd0, r_nco_word_high};
             // 0x248: bit0 = 更新进行中，bit1 = 握手超时。
-            'h92: axi_bram_rd_dout <= {30'd0, nco_timeout, nco_busy};
+            'h92: axi_bram_rd_dout <= {30'd0, r2_nco_timeout, r2_nco_busy};
             'h8f: axi_bram_rd_dout <= {
                 14'd0,
                 r1_trigger_bin,
