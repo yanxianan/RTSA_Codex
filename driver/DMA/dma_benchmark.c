@@ -321,6 +321,7 @@ static int find_uio_substr(const char *needle, char *path, size_t len)
 
 struct pl_diag {
     uint32_t drops;
+    uint32_t fft_count;
     bool overflow;
     bool mismatch;
 };
@@ -332,17 +333,103 @@ static bool read_pl_diag(volatile uint32_t *regs, struct pl_diag *out)
     }
     out->drops = regs[0x138 / 4];
     const uint32_t status = regs[0x13C / 4];
+    out->fft_count = regs[0x140 / 4];
     out->overflow = (status & 0x1u) != 0u;
     out->mismatch = (status & 0x2u) != 0u;
+    return true;
+}
+
+static int parse_overlap_arg(const char *arg)
+{
+    if (strcmp(arg, "auto") == 0 || strcmp(arg, "AUTO") == 0) return 0;
+    if (strcmp(arg, "0") == 0) return 1;
+    if (strcmp(arg, "50") == 0) return 2;
+    if (strcmp(arg, "75") == 0) return 3;
+    return -1;
+}
+
+static bool apply_pl_mode_switch(int dma_fd,
+                                 volatile uint32_t *regs,
+                                 int fft_size_opt,
+                                 int overlap_mode_opt,
+                                 uint32_t target_frame_bytes,
+                                 bool quiet)
+{
+    if (!regs) {
+        fprintf(stderr, "PL registers unavailable: cannot apply -f/-o\n");
+        return false;
+    }
+
+    // Temporarily arm DMA with max(target, 8272) so an in-flight 4096-pt frame
+    // drains cleanly without triggering AXI DMA DMAIntErr during commit.
+    uint32_t drain_bytes = target_frame_bytes > 8272u ? target_frame_bytes : 8272u;
+    if (ioctl(dma_fd, RTSA_IOC_SET_FRAME_SIZE, &drain_bytes) < 0) {
+        fprintf(stderr, "SET_FRAME_SIZE(%u) before PL switch: %s\n",
+                drain_bytes, strerror(errno));
+        return false;
+    }
+    if (ioctl(dma_fd, RTSA_IOC_START) < 0) {
+        fprintf(stderr, "START before PL switch: %s\n", strerror(errno));
+        return false;
+    }
+
+    if (overlap_mode_opt >= 0) {
+        regs[0x24C / 4] = (uint32_t)overlap_mode_opt;
+    }
+    if (fft_size_opt > 0) {
+        regs[0x250 / 4] = (fft_size_opt == 4096) ? 1u : 0u;
+    }
+    const uint16_t prev_epoch = (uint16_t)(regs[0x134 / 4] & 0xFFFFu);
+    const uint16_t next_epoch = (uint16_t)(prev_epoch + 1u == 0u ? 1u : prev_epoch + 1u);
+    regs[0x11C / 4] = next_epoch;
+    (void)regs[0x11C / 4]; // barrier
+    regs[0x120 / 4] = 0u;
+    regs[0x120 / 4] = 1u;
+
+    const uint64_t deadline_ns = now_ns() + 250000000ull;
+    bool switched = false;
+    while (now_ns() < deadline_ns) {
+        struct rtsa_buffer_info info;
+        while (ioctl(dma_fd, RTSA_IOC_DEQUEUE, &info) == 0) {
+            ioctl(dma_fd, RTSA_IOC_QUEUE, &info.index);
+        }
+        const uint32_t busy = regs[0x130 / 4] & 0x1u;
+        const uint16_t active = (uint16_t)(regs[0x134 / 4] & 0xFFFFu);
+        if (busy == 0u && active == next_epoch) {
+            switched = true;
+            break;
+        }
+        usleep(1000);
+    }
+
+    struct rtsa_buffer_info drain_info;
+    while (ioctl(dma_fd, RTSA_IOC_DEQUEUE, &drain_info) == 0) {
+        ioctl(dma_fd, RTSA_IOC_QUEUE, &drain_info.index);
+    }
+    ioctl(dma_fd, RTSA_IOC_STOP);
+
+    if (!quiet) {
+        printf("PL mode switch  : fft=%s, overlap=%s, epoch=%u (%s)\n",
+               fft_size_opt > 0 ? (fft_size_opt == 4096 ? "4096" : "1024") : "keep",
+               overlap_mode_opt >= 0
+                   ? (overlap_mode_opt == 0 ? "auto"
+                      : overlap_mode_opt == 1 ? "0%"
+                      : overlap_mode_opt == 2 ? "50%" : "75%")
+                   : "keep",
+               next_epoch,
+               switched ? "applied" : "timeout");
+    }
     return true;
 }
 
 static void usage(const char *prog)
 {
     printf("usage: %s [options]\n"
-           "  -n, --frames N     stop after N valid frames (0 = unlimited, default 300)\n"
+           "  -n, --frames N     stop after N valid frames (0 = unlimited)\n"
            "  -t, --seconds S    stop after S seconds (default 5)\n"
-           "  -s, --frame-size B expected frame bytes (default 2112)\n"
+           "  -s, --frame-size B expected frame bytes (default 2128; 8272 when -f 4096)\n"
+           "  -f, --fft-size N   switch PL FFT size via 0x250: 1024 or 4096\n"
+           "  -o, --overlap M    switch PL overlap mode via 0x24C: auto|0|50|75\n"
            "  -d, --dump FILE    write raw frames to FILE\n"
            "  -a, --ascii        print a coarse spectrum of the first valid frame\n"
            "  -q, --quiet        only print the final summary\n"
@@ -358,6 +445,9 @@ int main(int argc, char **argv)
     uint64_t want_frames = 0;
     double want_seconds = 5.0;
     uint32_t frame_bytes = DEFAULT_FRAME_BYTES;
+    bool frame_size_explicit = false;
+    int fft_size_opt = 0;
+    int overlap_mode_opt = -1;
     const char *dump_path = NULL;
     bool ascii = false;
     bool quiet = false;
@@ -366,6 +456,8 @@ int main(int argc, char **argv)
         { "frames",     required_argument, NULL, 'n' },
         { "seconds",    required_argument, NULL, 't' },
         { "frame-size", required_argument, NULL, 's' },
+        { "fft-size",   required_argument, NULL, 'f' },
+        { "overlap",    required_argument, NULL, 'o' },
         { "dump",       required_argument, NULL, 'd' },
         { "ascii",      no_argument,       NULL, 'a' },
         { "quiet",      no_argument,       NULL, 'q' },
@@ -374,17 +466,38 @@ int main(int argc, char **argv)
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "n:t:s:d:aqh", opts, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "n:t:s:f:o:d:aqh", opts, NULL)) != -1) {
         switch (opt) {
         case 'n': want_frames = strtoull(optarg, NULL, 0); break;
         case 't': want_seconds = strtod(optarg, NULL); break;
-        case 's': frame_bytes = (uint32_t)strtoul(optarg, NULL, 0); break;
+        case 's':
+            frame_bytes = (uint32_t)strtoul(optarg, NULL, 0);
+            frame_size_explicit = true;
+            break;
+        case 'f':
+            fft_size_opt = (int)strtol(optarg, NULL, 0);
+            if (fft_size_opt != 1024 && fft_size_opt != 4096) {
+                fprintf(stderr, "invalid --fft-size '%s' (expected 1024 or 4096)\n", optarg);
+                return 2;
+            }
+            break;
+        case 'o':
+            overlap_mode_opt = parse_overlap_arg(optarg);
+            if (overlap_mode_opt < 0) {
+                fprintf(stderr, "invalid --overlap '%s' (expected auto|0|50|75)\n", optarg);
+                return 2;
+            }
+            break;
         case 'd': dump_path = optarg; break;
         case 'a': ascii = true; break;
         case 'q': quiet = true; break;
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 2;
         }
+    }
+
+    if (fft_size_opt > 0 && !frame_size_explicit) {
+        frame_bytes = (fft_size_opt == 4096) ? 8272u : 2128u;
     }
 
     signal(SIGINT, on_signal);
@@ -407,6 +520,30 @@ int main(int argc, char **argv)
         }
     }
 
+    char uio_path[64] = { 0 };
+    const char *regs_source = NULL;
+    volatile uint32_t *regs = NULL;
+    struct pl_diag diag_start = { 0, 0, false, false };
+    bool have_diag = false;
+    if (find_uio("rtsa_regs", uio_path, sizeof(uio_path)) == 0) {
+        regs = map_regs(uio_path);
+        regs_source = uio_path;
+    } else if (find_uio_substr("bram", uio_path, sizeof(uio_path)) == 0) {
+        regs = map_regs(uio_path);
+        regs_source = uio_path;
+    } else {
+        regs = map_regs_phys(0xA0000000ULL);
+        regs_source = "/dev/mem @ 0xA0000000";
+    }
+
+    if (fft_size_opt > 0 || overlap_mode_opt >= 0) {
+        if (!apply_pl_mode_switch(fd, regs, fft_size_opt, overlap_mode_opt,
+                                  frame_bytes, quiet)) {
+            close(fd);
+            return 2;
+        }
+    }
+
     if (ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &frame_bytes) < 0) {
         fprintf(stderr, "SET_FRAME_SIZE(%u): %s (stop the app first)\n",
                 frame_bytes, strerror(errno));
@@ -422,21 +559,6 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    char uio_path[64] = { 0 };
-    const char *regs_source = NULL;
-    volatile uint32_t *regs = NULL;
-    struct pl_diag diag_start = { 0, false, false };
-    bool have_diag = false;
-    if (find_uio("rtsa_regs", uio_path, sizeof(uio_path)) == 0) {
-        regs = map_regs(uio_path);
-        regs_source = uio_path;
-    } else if (find_uio_substr("bram", uio_path, sizeof(uio_path)) == 0) {
-        regs = map_regs(uio_path);
-        regs_source = uio_path;
-    } else {
-        regs = map_regs_phys(0xA0000000ULL);
-        regs_source = "/dev/mem @ 0xA0000000";
-    }
     if (regs != NULL) {
         have_diag = read_pl_diag(regs, &diag_start);
     }
@@ -447,8 +569,8 @@ int main(int argc, char **argv)
         printf("ring            : %d slots x %d KiB\n",
                RTSA_RING_BUFFER_COUNT, RTSA_SLOT_SIZE / 1024);
         if (have_diag) {
-            printf("PL registers    : %s (drops=%u, fifo_overflow=%s)\n",
-                   regs_source, diag_start.drops,
+            printf("PL registers    : %s (drops=%u, fft_count=%u, fifo_overflow=%s)\n",
+                   regs_source, diag_start.drops, diag_start.fft_count,
                    diag_start.overflow ? "yes" : "no");
         } else {
             printf("PL registers    : not readable (no UIO entry, /dev/mem blocked)\n");
@@ -644,7 +766,7 @@ int main(int argc, char **argv)
                 if (!have_frame) {
                     have_frame = true;
                     first_header = h;
-                    analyse_bins((const int16_t *)(slot + FRAME_HEADER_BYTES),
+                    analyse_bins((const int16_t *)(slot + h.header_bytes),
                                  &h, &summary);
                     if (ascii) {
                         first_bin_count = h.bin_count;
@@ -655,7 +777,7 @@ int main(int argc, char **argv)
                             // ASCII 图和界面上的形状才会一致。
                             const uint32_t n = h.bin_count;
                             const int16_t *src =
-                                (const int16_t *)(slot + FRAME_HEADER_BYTES);
+                                (const int16_t *)(slot + h.header_bytes);
                             if (n > 1U && (h.flags & (1u << 3)) == 0U) {
                                 const uint32_t half = n / 2U;
                                 memcpy(first_bins, src + half,
@@ -711,7 +833,7 @@ int main(int argc, char **argv)
         fclose(dump);
     }
 
-    struct pl_diag diag_end = { 0, false, false };
+    struct pl_diag diag_end = { 0, 0, false, false };
     const bool have_end = read_pl_diag(regs, &diag_end);
 
     // 驱动侧统计：completed_frames 应和用户态出队数基本一致。
@@ -769,16 +891,25 @@ int main(int argc, char **argv)
     if (have_diag && have_end) {
         printf("PL drops        : +%u (total %u)\n",
                diag_end.drops - diag_start.drops, diag_end.drops);
+        printf("PL fft_count    : +%u (total %u)\n",
+               diag_end.fft_count - diag_start.fft_count, diag_end.fft_count);
         printf("PL fifo overflow: %s\n", diag_end.overflow ? "yes" : "no");
         printf("PL rfdc skew    : %s\n", diag_end.mismatch ? "yes" : "no");
     }
     if (have_frame) {
         printf("epoch           : %u (%u transitions)\n",
                last_epoch, epoch_changes);
-        printf("header          : %u bins, %" PRIu64 " Hz span, centre %" PRId64
+        printf("header          : v%u (%u B hdr, %u B frame), %u bins, %" PRIu64 " Hz span, centre %" PRId64
                " Hz, window %u\n",
+               first_header.version, first_header.header_bytes, first_header.frame_bytes,
                first_header.bin_count, first_header.span_hz,
                first_header.center_hz, first_header.window_type);
+        if (first_header.has_v2) {
+            printf("v2 realtime     : fft_count=%u, overlap=%u%%, gap_count=%u, hw_peak_bin=%u (%.2f dB raw)\n",
+                   first_header.fft_count, first_header.overlap_percent,
+                   first_header.gap_count, first_header.peak_bin,
+                   (double)first_header.peak_log_db001 * 0.01);
+        }
         printf("peak            : bin %d @ %.3f MHz, %.2f dBFS\n",
                summary.peak_bin, summary.peak_mhz, summary.peak_db);
         printf("floor           : %.2f dBFS\n", summary.floor_db);

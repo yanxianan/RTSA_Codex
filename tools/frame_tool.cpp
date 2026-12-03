@@ -515,6 +515,14 @@ void printReport(const Analysis& analysis, const std::size_t fileBytes, const bo
                         record.header.overrange() ? "overrange " : "",
                         record.header.fifoOverflow() ? "fifoOverflow " : "",
                         record.header.frameValid() ? "valid" : "");
+            if (record.header.hasV2Extension) {
+                std::printf("      v2: fft=%u ovl=%u%% gap=%u hw_peak_bin=%u (%.2f dB raw)\n",
+                            static_cast<unsigned>(record.header.fftCount),
+                            static_cast<unsigned>(record.header.overlapPercent),
+                            static_cast<unsigned>(record.header.gapCount),
+                            static_cast<unsigned>(record.header.peakBin),
+                            static_cast<double>(record.header.peakLogDb001) * 0.01);
+            }
         }
         if (limit < analysis.records.size()) {
             std::printf("... %zu more frame(s); use --all to print every frame\n",
@@ -523,8 +531,8 @@ void printReport(const Analysis& analysis, const std::size_t fileBytes, const bo
     }
 
     if (okCount == 0U) {
-        std::printf("\nNo valid V1 frame found. Check the dump offset and that the bitstream\n"
-                    "actually emits the 64-byte header (magic 0x%08X).\n",
+        std::printf("\nNo valid V1/V2 frame found. Check the dump offset and that the bitstream\n"
+                    "actually emits the 64-byte (V1) or 80-byte (V2) header (magic 0x%08X).\n",
                     rtsa::kSpectrumFrameMagic);
     }
 }
@@ -868,8 +876,39 @@ int runSelftest()
         }
     }
 
+    // 7. V2 4096-bin frame (8272 B) with P3 +12.0412 dB PL cal_offset compensation.
+    {
+        FrameSpec spec;
+        spec.version = rtsa::kSpectrumFrameVersionV2;
+        spec.binCount = 4096U;
+        spec.fftCount = 80U;
+        spec.overlapPercent = 75U;
+        spec.gapCount = 0U;
+        spec.toneBin = 3456U;
+        spec.toneDbfs = -30.0F;
+        spec.calibrationOffsetQ16_16 = -12451840 + 789131; // -190 dB + 12.0412 dB (PL P3 comp)
+        const auto frame = buildFrame(spec);
+        check(frame.size() == 8272U, "V2 4096-bin frame is 8272 bytes");
+        const Analysis analysis = analyzeBuffer(frame, 0U);
+        check(analysis.records.size() == 1U && analysis.records[0].ok,
+              "V2 4096-bin frame parsed cleanly");
+        if (!analysis.records.empty()) {
+            const auto& rec = analysis.records[0];
+            check(rec.header.binCount == 4096U && rec.header.frameBytes == 8272U,
+                  "V2 4096-bin header geometry matches");
+            check(rec.header.peakBin == 3456U && rec.header.overlapPercent == 75U,
+                  "V2 4096-bin peak_bin and overlap round-trip");
+            // PL +12.0412 dB cal_offset cancels PS normalizationOffsetDb(4096) = -12.0412 dB,
+            // so decoded peakDb == -30.0 dBFS AND raw peakLogDb001 == 16000 (same as 1024-pt).
+            check(std::abs(rec.peakDb - (-30.0F)) < 0.05F,
+                  "V2 4096-bin decoded amplitude matches -30.0 dBFS");
+            check(std::abs(static_cast<int>(rec.header.peakLogDb001) - 16000) <= 2,
+                  "V2 4096-bin raw peak matches 1024-pt wire level");
+        }
+    }
+
     if (failures == 0) {
-        std::printf("selftest: OK (6 groups)\n");
+        std::printf("selftest: OK (7 groups)\n");
         return 0;
     }
     std::printf("selftest: %d failure(s)\n", failures);
@@ -879,7 +918,7 @@ int runSelftest()
 void printUsage()
 {
     std::printf(
-        "rtsa_frame_tool - offline inspector for V1 spectrum frames\n"
+        "rtsa_frame_tool - offline inspector for V1/V2 spectrum frames (1024/4096+ bins)\n"
         "\n"
         "usage:\n"
         "  rtsa_frame_tool analyze <file> [--offset N] [--all]\n"

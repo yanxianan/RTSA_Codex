@@ -3,12 +3,12 @@
 
 | 项目 | 内容 |
 |---|---|
-| 文档版本 | V1.0 |
-| 日期 | 2026-11-04 |
+| 文档版本 | V1.0（含 2026-12-03 V2/P1-P3 修订） |
+| 日期 | 2026-11-04（修订：2026-12-03） |
 | 适用平台 | XCZU47DR-FFVE1156-2-I / PetaLinux / Qt 5.15+ |
 | 适用范围 | PL RTL、Linux DMA 驱动、PS Qt 上位机 |
 | 目标 | 大带宽、实时频谱分析、PS 无 GPU 绘制 |
-| 状态 | 设计基线；V1 已实现，板端待验收 |
+| 状态 | P1/P2/P3 全栈已实现并完成仿真与比特流生成，待 P2+P3 合并上板验收 |
 
 ---
 
@@ -26,7 +26,7 @@
 
 本文档不再兼容这些旧假设。**PL、PS、驱动均可修改，以本文档为准。**
 
-> 2026-11-06 当前状态：V1 帧头、int16 对数幅度、132 KiB 槽、UIO staging+commit、运行中 DMA 不停机和 312.5 MHz CIC 旁路均已实现。本文后续章节保留设计推导；具体当前实现状态见 [开发文档](../development/README.md)。
+> 2026-12-03 当前状态：在 V1 基础上已补齐 P1（RFDC NCO 实时调谐）、P2（Ping-Pong 无间隙 Max Hold、可配重叠率、80 B V2 实时元数据帧头、POI 捕获率统计）与 P3（单核运行时 1024/4096 可变 FFT、独立目标 RBW 选择器），向后兼容 V1 64 B 帧头。详细实现与验证见 [三项能力补齐实现方案](2026-11-19_三项能力补齐实现方案.md)。
 
 ---
 
@@ -346,6 +346,33 @@ V1 使用复数 FFT，PS 用 `span_hz / bin_count` 计算 RBW。
 | 0x3E | 2 | `config_epoch` | uint16 | 配置提交计数 |
 
 总计 64 B。
+
+### 5.1.1 V2 扩展帧头（80 字节，P2/P3 现行默认，向后兼容 V1）
+
+2026-12-03 起 PL 默认输出 `version = 2`、`header_bytes = 80`（10 × 64-bit beats）；前 `0x00..0x3F` 字节定义与 V1 完全一致，末尾追加 16 B 实时性元数据（PS 解析器按 `version`/`header_bytes` 自动兼容 V1 64 B 与 V2 80 B）：
+
+| 偏移 | 字节 | 字段 | 类型 | 说明 |
+|---:|---:|---|---|---|
+| 0x40 | 4 | `fft_count` | uint32 | 本帧 Max Hold 实际累积的 FFT 次数 |
+| 0x44 | 2 | `overlap_percent` | uint16 | 本帧生效重叠率（`0` / `50` / `75`） |
+| 0x46 | 2 | `peak_bin` | uint16 | 本帧 PL 主峰原始 bin 下标（自然序 `0..N-1`） |
+| 0x48 | 4 | `gap_count` | uint32 | 本帧锁存的 PL 累计丢帧计数（`frame_drop_count`） |
+| 0x4C | 2 | `peak_log_db001` | int16 | 本帧 PL 主峰原始对数幅度（0.01 dB/LSB） |
+| 0x4E | 2 | `reserved` | uint16 | 保留，写 0 |
+
+对应帧长：`1024` 点 = `80 + 2048 = 2128 B`（266 beats）；`4096` 点 = `80 + 8192 = 8272 B`（1034 beats）。
+4096 点模式下 PL 自动向 `calibration_offset_db_q16_16` 叠加 `+789131`（`+12.0412 dB` Q16.16），抵消 PS 侧 `normalizationOffsetDb(4096)`，使两档单音读数保持 0.00 dB 一致。
+
+#### P1 / P2 / P3 新增寄存器摘要（相对 0xA0000000）
+
+| 偏移 | 名称 | 方向 | 说明 |
+|---:|---|:---:|---|
+| 0x140 | `PL_FFT_COUNT` | RO | PL 累计完成的 FFT 次数（32-bit 自由计数） |
+| 0x240 | `NCO_WORD_LOW` | RW | RFDC NCO 48-bit 频率字 `[31:0]` |
+| 0x244 | `NCO_WORD_HIGH` | RW | RFDC NCO 48-bit 频率字 `[47:32]` |
+| 0x248 | `NCO_STATUS` | RO | bit0=`nco_busy`，bit1=`nco_timeout` |
+| 0x24C | `OVERLAP_MODE` | RW | `0=Auto, 1=0%, 2=50%, 3=75%`（受吞吐护栏自动限幅） |
+| 0x250 | `FFT_SIZE_MODE` | RW | `0=1024 点, 1=4096 点`（`hard_change`，帧边界复位生效） |
 
 ### 5.2 flags
 

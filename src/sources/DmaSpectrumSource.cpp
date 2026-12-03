@@ -333,7 +333,8 @@ void DmaSpectrumSource::run()
             configEpochWaitActive = true;
             qInfo("[DMA] PL 配置已写入 %s: center=%.3f MHz, span=%.3f MHz, "
                   "trace=%u/%u, window=%u, cal=%.1f dB, epoch=%u, "
-                  "source=%u, CIC=%u/%u, HB=%u, max_hold=%u, DDS=%.6f MHz",
+                  "source=%u, CIC=%u/%u, HB=%u, max_hold=%u, overlap=%u, "
+                  "fft_bins=%zu, DDS=%.6f MHz",
                   plRegisters.devicePath().c_str(),
                   static_cast<double>(plConfig.centerFrequencyHz) / 1.0e6,
                   static_cast<double>(plConfig.spanHz) / 1.0e6,
@@ -346,6 +347,8 @@ void DmaSpectrumSource::run()
                   plConfig.cicTrunc,
                   plConfig.hbLevel,
                   plConfig.maxHoldFrames,
+                  plConfig.overlapMode,
+                  config.binCount,
                   plConfig.ddsFrequencyHz / 1.0e6);
 
             if (!matchesCalibrationProfile(plConfig)) {
@@ -370,6 +373,7 @@ void DmaSpectrumSource::run()
         requestedFrameBytes = static_cast<__u32>(
             kSpectrumFrameHeaderBytesV2 + config.binCount * 2U);
     }
+    config.frameBytes = requestedFrameBytes;
     if (::ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &requestedFrameBytes) < 0) {
         const QString errStr = QString::fromLocal8Bit(strerror(errno));
         qCritical("[DMA] RTSA_IOC_SET_FRAME_SIZE(%u) 失败: %s",
@@ -423,15 +427,42 @@ void DmaSpectrumSource::run()
                 candidate = config_;
             }
 
-            const bool frameSizeChanged =
-                candidate.frameBytes != 0U && candidate.frameBytes != config.frameBytes;
-            bool configWritten = false;
-            if (frameSizeChanged) {
-                // Switching 1024 <-> 4096 changes DMA transfer length (2128 <-> 8272 B).
-                // Stop DMA, commit new PL FFT size, update driver frame_size, then restart.
+            const std::uint32_t currentFrameBytes = config.frameBytes;
+            const std::uint32_t targetFrameBytes = (candidate.frameBytes != 0U)
+                ? candidate.frameBytes
+                : static_cast<std::uint32_t>(
+                      kSpectrumFrameHeaderBytesV2 + candidate.binCount * 2U);
+            candidate.frameBytes = targetFrameBytes;
+            const bool frameSizeChanged = (targetFrameBytes != currentFrameBytes);
+            const bool growingFrameSize = frameSizeChanged && (targetFrameBytes > currentFrameBytes);
+            const bool shrinkingFrameSize = frameSizeChanged && (targetFrameBytes < currentFrameBytes);
+
+            auto reprogramDriverFrameSize = [&](__u32 bytes) -> bool {
                 ::ioctl(fd, RTSA_IOC_STOP);
+                if (::ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &bytes) < 0) {
+                    qWarning("[DMA] 切换帧长 RTSA_IOC_SET_FRAME_SIZE(%u) 失败: %s",
+                             bytes, strerror(errno));
+                    return false;
+                }
+                if (::ioctl(fd, RTSA_IOC_START) < 0) {
+                    qCritical("[DMA] 切换帧长后重启 RTSA_IOC_START 失败: %s", strerror(errno));
+                    return false;
+                }
+                return true;
+            };
+
+            // Growing (e.g. 2128 -> 8272 B): expand S2MM descriptor length FIRST so
+            // any in-flight short frame terminates cleanly without DMAIntErr, and
+            // subsequent 4096-pt frames immediately fit the enlarged descriptors.
+            bool dmaRestartFailed = false;
+            if (growingFrameSize) {
+                if (!reprogramDriverFrameSize(targetFrameBytes)) {
+                    dmaRestartFailed = true;
+                }
             }
-            if (plRegisters.isOpen()) {
+
+            bool configWritten = false;
+            if (!dmaRestartFailed && plRegisters.isOpen()) {
                 const PlConfig plConfig = makePlConfig(candidate);
                 configWritten = plRegisters.writeConfig(plConfig);
 
@@ -442,23 +473,62 @@ void DmaSpectrumSource::run()
                     configEpochWaitStart = std::chrono::steady_clock::now();
                     configEpochWaitActive = true;
                 }
-            } else if (!runtimeUioWarningLogged) {
+            } else if (!dmaRestartFailed && !runtimeUioWarningLogged) {
                 runtimeUioWarningLogged = true;
                 qWarning("[DMA] 运行中修改参数，但 PL 寄存器窗口不可用（UIO 与 /dev/mem 都失败）；配置无法即时下发");
             }
-            if (frameSizeChanged) {
-                __u32 newFrameBytes = configWritten ? candidate.frameBytes : config.frameBytes;
-                if (::ioctl(fd, RTSA_IOC_SET_FRAME_SIZE, &newFrameBytes) < 0) {
-                    qWarning("[DMA] 切换帧长 RTSA_IOC_SET_FRAME_SIZE(%u) 失败: %s",
-                             newFrameBytes, strerror(errno));
+
+            if (growingFrameSize && !configWritten && !dmaRestartFailed) {
+                // Roll back driver frame size if PL register write failed.
+                if (!reprogramDriverFrameSize(currentFrameBytes)) {
+                    dmaRestartFailed = true;
+                }
+            } else if (shrinkingFrameSize && configWritten) {
+                // Shrinking (e.g. 8272 -> 2128 B): keep S2MM at 8272 B and actively
+                // drain slots while PL finishes its in-flight 4096-pt frame and resets
+                // into 1024-pt mode, so a leftover 8272 B frame can NEVER overflow a
+                // 2128 B descriptor and trip AXI DMA DMAIntErr.
+                const auto waitDeadline =
+                    std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
+                bool plSwitched = false;
+                while (!stopRequested_.load(std::memory_order_acquire)
+                       && std::chrono::steady_clock::now() < waitDeadline) {
+                    struct rtsa_buffer_info drainInfo {};
+                    while (::ioctl(fd, RTSA_IOC_DEQUEUE, &drainInfo) == 0) {
+                        ::ioctl(fd, RTSA_IOC_QUEUE, &drainInfo.index);
+                    }
+                    bool busy = true;
+                    std::uint16_t activeEpoch = 0U;
+                    if (plRegisters.readConfigBusy(busy)
+                        && plRegisters.readActiveEpoch(activeEpoch)
+                        && !busy && activeEpoch == expectedEpoch) {
+                        plSwitched = true;
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                if (!plSwitched) {
+                    qWarning("[DMA] 等待 PL 切换到 epoch=%u 超时，仍尝试收缩帧长至 %u B",
+                             expectedEpoch, targetFrameBytes);
+                }
+                // Drain one last time before stopping S2MM so no stale 8272 B slot stays queued.
+                struct rtsa_buffer_info drainInfo {};
+                while (::ioctl(fd, RTSA_IOC_DEQUEUE, &drainInfo) == 0) {
+                    ::ioctl(fd, RTSA_IOC_QUEUE, &drainInfo.index);
+                }
+                if (!reprogramDriverFrameSize(targetFrameBytes)) {
+                    dmaRestartFailed = true;
                     configWritten = false;
                 }
-                if (::ioctl(fd, RTSA_IOC_START) < 0) {
-                    qCritical("[DMA] 切换帧长后重启 RTSA_IOC_START 失败: %s", strerror(errno));
-                    break;
-                }
-                qInfo("[DMA] 已完成 FFT 点数/帧长切换: bins=%zu, frame_bytes=%u",
-                      candidate.binCount, newFrameBytes);
+            }
+
+            if (dmaRestartFailed) {
+                break;
+            }
+
+            if (frameSizeChanged && configWritten) {
+                qInfo("[DMA] 已完成 FFT 点数/帧长安全切换: bins=%zu, frame_bytes=%u -> %u",
+                      candidate.binCount, currentFrameBytes, targetFrameBytes);
             }
 
             if (configWritten) {
@@ -466,13 +536,15 @@ void DmaSpectrumSource::run()
                 appliedGeneration = requestedGeneration;
                 qInfo("[DMA] 运行中配置已提交，等待 epoch=%u 新帧: "
                       "frame-boundary, source=%u, CIC=%u/%u, HB=%u, "
-                      "max_hold=%u, DDS=%.6f MHz",
+                      "max_hold=%u, overlap=%u, fft_bins=%zu, DDS=%.6f MHz",
                       candidate.configEpoch,
                       candidate.dmaMode,
                       candidate.cicRate,
                       candidate.cicTrunc,
                       candidate.hbLevel,
                       candidate.maxHoldFrames,
+                      candidate.overlapMode,
+                      candidate.binCount,
                       candidate.ddsFrequencyHz / 1.0e6);
             } else {
                 // Avoid a retry storm. A later user edit gets a new generation
