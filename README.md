@@ -34,9 +34,10 @@ PL 输出协议已按 V1 接口方案实现为：64 字节版本化帧头 + 每 
 - 开始/连续、单次、暂停/继续、停止，采集异常可隔离并重新启动；
 - Linux `DmaSpectrumSource`：`open`、`mmap`、`poll`、`ioctl` 环形缓冲；
 - DMA 启动前通过 `/dev/uioX` 的 `rtsa_regs` 写入 Center/Span/Calibration/Epoch；找不到 UIO 时回退到 PL 默认配置；
+- RFADC0/1 模式下 Center 通过 48 位频率字驱动 RFDC 细调 NCO，范围 `0～2.5 GHz` 且按第一奈奎斯特区夹紧；`0x248` 可回读 busy/timeout；
 - 128 个 132 KiB 槽位（`RTSA_SLOT_SIZE`），共约 16.5 MiB 映射区；每轮 `poll` 最多处理 64 帧；
 - 默认 DMA 配置为 1,024 bins、Center 1 GHz、约 60 FPS UI 发布；
-- DMA 模式下 Span 锁定为硬件 FFT span，默认 9.765625 MHz（`CIC=8/HB=2`）；`DmaSourceConfig::spanHz` 的 200 MHz 默认值会被 `hardwareSpanHz` 覆盖；
+- DMA 模式下普通界面通过“分析带宽”下拉框选择硬件支持档位（默认 9.765625 MHz，最大 312.5 MHz），软件自动选择 CIC/HB；CIC/HB/CIC 截位/Max Hold 帧数/DDS 频率收进“高级硬件参数（工程模式）”对话框；
 - PL 输出 64 B 帧头 + `int16` 对数幅度，PS 直接解析为 dBFS；
 - 离线回放源 `ReplaySpectrumSource`：读取 `dd` 抓下的 dump，按 V1 帧头解码后以可配置帧率发布，支持循环、暂停和单次；用于不接板复现真实数据下的显示与标定行为；
 - 非 Linux 平台会明确报错，不会回退到模拟源。

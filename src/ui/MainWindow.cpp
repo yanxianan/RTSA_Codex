@@ -4,6 +4,7 @@
 #include "core/FrequencyMapper.h"
 #include "core/NcoFrequency.h"
 #include "core/PlRegisterMap.h"
+#include "core/SpectrumFrameCodec.h"
 #include "core/SpectrumMeasurements.h"
 #include "plot/SpectrumPlotWidget.h"
 #include "plot/WaterfallPlotWidget.h"
@@ -45,6 +46,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPixmap>
+#include <QPoint>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -56,8 +58,11 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStatusBar>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextBrowser>
+#include <QTextDocument>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -128,19 +133,173 @@ QString formatFrequency(const double frequencyHz)
     return QStringLiteral("%1 Hz").arg(frequencyHz, 0, 'f', 1);
 }
 
-QString formatFrequencyDelta(const double frequencyHz)
+QString formatMarkerFrequency(const double frequencyHz)
 {
+    if (!std::isfinite(frequencyHz)) {
+        return QStringLiteral("--");
+    }
+
+    constexpr int significantDigits = 6;
     const double absolute = std::abs(frequencyHz);
+    double scaled = frequencyHz;
+    const char* unit = "Hz";
     if (absolute >= 1.0e9) {
-        return QStringLiteral("%1 GHz").arg(frequencyHz / 1.0e9, 0, 'f', 6);
+        scaled /= 1.0e9;
+        unit = "GHz";
+    } else if (absolute >= 1.0e6) {
+        scaled /= 1.0e6;
+        unit = "MHz";
+    } else if (absolute >= 1.0e3) {
+        scaled /= 1.0e3;
+        unit = "kHz";
     }
-    if (absolute >= 1.0e6) {
-        return QStringLiteral("%1 MHz").arg(frequencyHz / 1.0e6, 0, 'f', 6);
+
+    const double scaledAbsolute = std::abs(scaled);
+    const int integerDigits = scaledAbsolute >= 1.0
+        ? static_cast<int>(std::floor(std::log10(scaledAbsolute))) + 1
+        : 1;
+    const int decimals = std::max(0, significantDigits - integerDigits);
+    return QStringLiteral("%1 %2")
+        .arg(scaled, 0, 'f', decimals)
+        .arg(QString::fromLatin1(unit));
+}
+
+QString helpKey(const QString& text)
+{
+    return QStringLiteral(
+        "<span style=\"color:#22d3ee; background-color:#0b2533; "
+        "border:1px solid #155e75; padding:0px 4px; "
+        "font-family:Consolas,monospace;\">%1</span>")
+        .arg(text.toHtmlEscaped());
+}
+
+QString helpSection(const int number, const QString& title, const QString& body)
+{
+    return QStringLiteral(
+        "<tr>"
+        "<td width=\"30\" valign=\"top\" style=\"padding:0px 8px 18px 0px; "
+        "color:#22d3ee; font-size:14px; font-weight:bold;\">%1.</td>"
+        "<td valign=\"top\" style=\"padding:0px 0px 18px 0px;\">"
+        "<div style=\"color:#f1f5f9; font-size:14px; font-weight:bold; "
+        "margin-bottom:4px;\">%2</div>"
+        "<div style=\"color:#aebdca; font-size:13px;\">%3</div>"
+        "</td></tr>")
+        .arg(number)
+        .arg(title.toHtmlEscaped(), body);
+}
+
+QString helpGroup(const QString& title)
+{
+    return QStringLiteral(
+        "<tr><td colspan=\"2\" style=\"padding:16px 0px 6px 0px; "
+        "color:#94a3b8; font-size:11px; font-weight:bold;\">%1</td></tr>")
+        .arg(title.toHtmlEscaped());
+}
+
+QString helpShortcut(const QString& keys, const QString& description)
+{
+    return QStringLiteral(
+        "<tr>"
+        "<td width=\"132\" style=\"padding:7px 12px 7px 0px;\">%1</td>"
+        "<td style=\"padding:7px 0px; color:#cbd5e1; font-size:13px; "
+        "border-bottom:1px solid #1f2937;\">%2</td>"
+        "</tr>")
+        .arg(helpKey(keys), description.toHtmlEscaped());
+}
+
+void showHelpDocument(QWidget* parent,
+                      const QString& windowTitle,
+                      const QString& heading,
+                      const QString& subtitle,
+                      const QString& html)
+{
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("helpDocumentDialog"));
+    dialog.setWindowTitle(windowTitle);
+    dialog.setModal(true);
+    dialog.setSizeGripEnabled(true);
+    dialog.setStyleSheet(QStringLiteral(
+        "QDialog#helpDocumentDialog { background-color:#151a21; }"
+        "QLabel#helpDialogHeading { color:#e6f7ff; font-size:18px; font-weight:600; }"
+        "QLabel#helpDialogSubtitle { color:#78909c; font-size:11px; }"
+        "QTextBrowser#helpDocumentBrowser {"
+        "  background-color:#0b1118; color:#cbd5e1;"
+        "  border:1px solid #2d3748; border-radius:6px;"
+        "  padding:4px; selection-background-color:#155e75;"
+        "}"
+        "QPushButton {"
+        "  background-color:#1b2430; color:#dbe6ef;"
+        "  border:1px solid #3b4a5a; border-radius:3px;"
+        "  padding:6px 18px; font-weight:bold;"
+        "}"
+        "QPushButton:hover { background-color:#22303e; border-color:#22d3ee; }"
+        "QPushButton:pressed { background-color:#111827; }"));
+
+    QScreen* screen = parent ? parent->screen() : QGuiApplication::primaryScreen();
+    const QRect available = screen ? screen->availableGeometry() : QRect(0, 0, 1280, 800);
+    const int width = std::min(760, std::max(520, available.width() - 80));
+    const int height = std::min(680, std::max(420, available.height() - 80));
+    dialog.resize(width, height);
+    dialog.setMinimumSize(std::min(560, width), std::min(440, height));
+
+    auto* layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(18, 16, 18, 14);
+    layout->setSpacing(12);
+
+    auto* header = new QHBoxLayout;
+    header->setSpacing(12);
+    auto* iconLabel = new QLabel(&dialog);
+    iconLabel->setFixedSize(42, 42);
+    iconLabel->setScaledContents(true);
+    QIcon icon = parent ? parent->windowIcon() : QIcon();
+    if (icon.isNull()) {
+        icon = QIcon(QStringLiteral(":/icons/app.png"));
     }
-    if (absolute >= 1.0e3) {
-        return QStringLiteral("%1 kHz").arg(frequencyHz / 1.0e3, 0, 'f', 3);
+    if (icon.isNull()) {
+        icon = dialog.style()->standardIcon(QStyle::SP_MessageBoxInformation);
     }
-    return QStringLiteral("%1 Hz").arg(frequencyHz, 0, 'f', 1);
+    iconLabel->setPixmap(icon.pixmap(42, 42));
+
+    auto* titleColumn = new QVBoxLayout;
+    titleColumn->setSpacing(2);
+    auto* headingLabel = new QLabel(heading, &dialog);
+    headingLabel->setObjectName(QStringLiteral("helpDialogHeading"));
+    auto* subtitleLabel = new QLabel(subtitle, &dialog);
+    subtitleLabel->setObjectName(QStringLiteral("helpDialogSubtitle"));
+    titleColumn->addWidget(headingLabel);
+    titleColumn->addWidget(subtitleLabel);
+    header->addWidget(iconLabel, 0, Qt::AlignTop);
+    header->addLayout(titleColumn, 1);
+    layout->addLayout(header);
+
+    auto* divider = new QFrame(&dialog);
+    divider->setFrameShape(QFrame::HLine);
+    divider->setStyleSheet(QStringLiteral("color:#263238; background:#263238; max-height:1px;"));
+    layout->addWidget(divider);
+
+    auto* browser = new QTextBrowser(&dialog);
+    browser->setObjectName(QStringLiteral("helpDocumentBrowser"));
+    browser->setOpenExternalLinks(false);
+    browser->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    browser->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    browser->document()->setDocumentMargin(16);
+    browser->setHtml(html);
+    layout->addWidget(browser, 1);
+
+    auto* footer = new QHBoxLayout;
+    auto* hint = new QLabel(QObject::tr("按 Esc 关闭"), &dialog);
+    hint->setStyleSheet(QStringLiteral("color:#64748b; font-size:11px;"));
+    auto* closeButton = new QPushButton(QObject::tr("关闭"), &dialog);
+    closeButton->setObjectName(QStringLiteral("helpDocumentCloseButton"));
+    closeButton->setDefault(true);
+    closeButton->setMinimumWidth(88);
+    QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+    footer->addWidget(hint);
+    footer->addStretch(1);
+    footer->addWidget(closeButton);
+    layout->addLayout(footer);
+
+    dialog.exec();
 }
 
 } // namespace
@@ -476,18 +635,6 @@ void MainWindow::showEvent(QShowEvent* event)
 
 bool MainWindow::eventFilter(QObject* watched, QEvent* event)
 {
-    if (event->type() == QEvent::MouseButtonPress) {
-        for (std::size_t i = 0; i < deltaCards_.size(); ++i) {
-            if (watched == deltaCards_[i] ||
-                watched == deltaCardTitleLabels_[i] ||
-                watched == deltaCardValueLabels_[i]) {
-                if (activeMarkerCombo_) {
-                    activeMarkerCombo_->setCurrentIndex(static_cast<int>(i + 1));
-                }
-                return true;
-            }
-        }
-    }
     return QMainWindow::eventFilter(watched, event);
 }
 
@@ -588,7 +735,8 @@ void MainWindow::refreshDisplay()
     // A replayed dump dictates its own centre/span/bin count. Mirror the first
     // frame into the (locked) controls once so the panel does not show stale
     // values from the previous source.
-    if (isReplaySource() && !replayGeometrySynced_) {
+    const bool firstReplayFrame = isReplaySource() && !replayGeometrySynced_;
+    if (firstReplayFrame) {
         replayGeometrySynced_ = true;
         {
             const QSignalBlocker centerBlocker(centerFrequencySpin_);
@@ -608,6 +756,9 @@ void MainWindow::refreshDisplay()
     }
 
     plot_->setFrame(frame);
+    if (firstReplayFrame) {
+        updateRbwLabel();
+    }
     if (waterfallPlot_ && waterfallPlot_->isVisible()) {
         waterfallPlot_->addFrame(frame);
     }
@@ -991,6 +1142,7 @@ void MainWindow::configureSourceFromUi()
         ++cfg.configEpoch;
         dmaSource->setConfiguration(cfg);
     }
+    updateRbwLabel();
     refreshDisplay();
 }
 
@@ -1488,7 +1640,8 @@ void MainWindow::handleMarkerChanged(const double,
 
 void MainWindow::refreshMarkerLabels()
 {
-    if (!plot_ || !markerLabel_ || !activeMarkerDeltaLabel_ || !markerTable_) {
+    if (!plot_ || !markerLabel_ || !activeMarkerDeltaLabel_ || !markerTable_
+        || !deltaTable_) {
         return;
     }
     const std::size_t active = plot_->activeMarker();
@@ -1533,9 +1686,9 @@ void MainWindow::refreshMarkerLabels()
     // 2. 更新活动标记读数主卡片 (Active Marker Card)
     const MarkerMeasurement activeMeasure = plot_->markerMeasurement(active);
     if (activeMeasure.valid) {
-        const QString targetText = tr("● M%1 频率: %2\n   幅度: %3 %4%5")
+        const QString targetText = tr("● M%1  %2\n幅度 %3 %4%5")
             .arg(active + 1U)
-            .arg(formatFrequency(activeMeasure.frequencyHz))
+            .arg(formatMarkerFrequency(activeMeasure.frequencyHz))
             .arg(activeMeasure.amplitude, 0, 'f', 2)
             .arg(unit)
             .arg(frame && frame->metadata.calibrated ? QString() : tr(" (未校准)"));
@@ -1546,8 +1699,16 @@ void MainWindow::refreshMarkerLabels()
         if (markerLabel_->styleSheet() != targetStyle) {
             markerLabel_->setStyleSheet(targetStyle);
         }
+        markerLabel_->setToolTip(
+            tr("频率：%1 Hz\n幅度：%2 %3%4")
+                .arg(activeMeasure.frequencyHz, 0, 'f', 0)
+                .arg(activeMeasure.amplitude, 0, 'f', 2)
+                .arg(unit)
+                .arg(frame && frame->metadata.calibrated
+                         ? QString()
+                         : tr("（未校准）")));
     } else {
-        const QString targetText = tr("○ M%1 未启用\n(点击上方启用或搜索峰值)").arg(active + 1U);
+        const QString targetText = tr("○ M%1 未启用\n点击上方启用或搜索峰值").arg(active + 1U);
         if (markerLabel_->text() != targetText) {
             markerLabel_->setText(targetText);
         }
@@ -1555,9 +1716,11 @@ void MainWindow::refreshMarkerLabels()
         if (markerLabel_->styleSheet() != targetStyle) {
             markerLabel_->setStyleSheet(targetStyle);
         }
+        markerLabel_->setToolTip(QString());
     }
 
     // 3. 自动计算活动标记的 Delta 差分值
+    // 差分读数固定为三行，避免宽度变化时 Qt 在 “ΔA” 数值中间自动换行。
     QString deltaTargetText;
     if (active == 0U) {
         bool hasOther = false;
@@ -1566,39 +1729,46 @@ void MainWindow::refreshMarkerLabels()
                 const auto d = plot_->deltaMarkerMeasurement(i, 0U);
                 if (d.valid) {
                     const QString signA = d.amplitudeDelta >= 0 ? QStringLiteral("+") : QString();
-                    deltaTargetText = tr("M1 [基准] | M%1 差分: ΔF = %2, ΔA = %3%4 %5")
+                    deltaTargetText = tr("M1 [基准]  (M%1-M1)\nΔF %2\nΔA %3%4 dB")
                         .arg(i + 1U)
-                        .arg(formatFrequencyDelta(d.frequencyDeltaHz))
+                        .arg(formatMarkerFrequency(d.frequencyDeltaHz))
                         .arg(signA)
-                        .arg(d.amplitudeDelta, 0, 'f', 2)
-                        .arg(unit);
+                        .arg(d.amplitudeDelta, 0, 'f', 2);
                     hasOther = true;
                     break;
                 }
             }
         }
         if (!hasOther) {
-            deltaTargetText = tr("M1 [基准参考] (启用多个标记自动计算 Δ)");
+            deltaTargetText = tr("M1 [基准参考]\nΔF --\nΔA --");
         }
     } else {
         const auto d = plot_->deltaMarkerMeasurement(active, 0U);
         if (d.valid) {
             const QString signA = d.amplitudeDelta >= 0 ? QStringLiteral("+") : QString();
-            deltaTargetText = tr("Δ(M%1 - M1):  %2  |  %3%4 %5")
+            deltaTargetText = tr("Δ(M%1 - M1)\nΔF %2\nΔA %3%4 dB")
                 .arg(active + 1U)
-                .arg(formatFrequencyDelta(d.frequencyDeltaHz))
+                .arg(formatMarkerFrequency(d.frequencyDeltaHz))
                 .arg(signA)
-                .arg(d.amplitudeDelta, 0, 'f', 2)
-                .arg(unit);
+                .arg(d.amplitudeDelta, 0, 'f', 2);
         } else if (isActEnabled && !plot_->isMarkerEnabled(0U)) {
-            deltaTargetText = tr("Δ(M%1): 缺失基准 (需启用 M1)").arg(active + 1U);
+            deltaTargetText = tr("Δ(M%1 - M1)\nΔF --\nΔA 需启用 M1").arg(active + 1U);
         } else {
-            deltaTargetText = tr("Δ 差分: ---");
+            deltaTargetText = tr("Δ(M%1 - M1)\nΔF --\nΔA --").arg(active + 1U);
         }
     }
     if (activeMarkerDeltaLabel_->text() != deltaTargetText) {
         activeMarkerDeltaLabel_->setText(deltaTargetText);
     }
+    const auto activeDelta = active == 0U
+        ? DeltaMarkerMeasurement {}
+        : plot_->deltaMarkerMeasurement(active, 0U);
+    activeMarkerDeltaLabel_->setToolTip(
+        activeDelta.valid
+            ? tr("ΔF：%1 Hz\nΔA：%2 dB")
+                  .arg(activeDelta.frequencyDeltaHz, 0, 'f', 0)
+                  .arg(activeDelta.amplitudeDelta, 0, 'f', 2)
+            : QString());
 
     // 4. 更新全标记多路读数表 (Multi-Marker Table M1~M4)
     auto updateItemText = [](QTableWidgetItem* item, const QString& text) {
@@ -1617,95 +1787,149 @@ void MainWindow::refreshMarkerLabels()
         auto* itemM = markerTable_->item(static_cast<int>(i), 0);
         auto* itemF = markerTable_->item(static_cast<int>(i), 1);
         auto* itemA = markerTable_->item(static_cast<int>(i), 2);
-        auto* itemD = markerTable_->item(static_cast<int>(i), 3);
 
         const bool isRowActive = (i == active);
 
         if (m.valid) {
-            updateItemText(itemF, formatFrequency(m.frequencyHz));
+            updateItemText(itemF, formatMarkerFrequency(m.frequencyHz));
             updateItemText(itemA, QStringLiteral("%1 %2").arg(m.amplitude, 0, 'f', 2).arg(unit));
-            if (i == 0U) {
-                updateItemText(itemD, tr("[基准参考]"));
-            } else {
-                const auto d = plot_->deltaMarkerMeasurement(i, 0U);
-                if (d.valid) {
-                    const QString signA = d.amplitudeDelta >= 0 ? QStringLiteral("+") : QString();
-                    updateItemText(itemD, QStringLiteral("ΔF: %1, ΔA: %2%3 dB")
-                        .arg(formatFrequencyDelta(d.frequencyDeltaHz))
-                        .arg(signA)
-                        .arg(d.amplitudeDelta, 0, 'f', 2));
-                } else {
-                    updateItemText(itemD, QStringLiteral("--"));
-                }
-            }
-            updateItemText(itemM, QStringLiteral("● M%1%2").arg(i + 1U).arg(i == 0 ? tr(" [Ref]") : QString()));
+            updateItemText(itemM, QStringLiteral("● M%1").arg(i + 1U));
+            itemF->setToolTip(
+                tr("%1 Hz").arg(m.frequencyHz, 0, 'f', 0));
         } else {
             updateItemText(itemF, QStringLiteral("--"));
             updateItemText(itemA, QStringLiteral("--"));
-            updateItemText(itemD, i == 0 ? tr("[基准]") : QStringLiteral("--"));
             updateItemText(itemM, QStringLiteral("○ M%1").arg(i + 1U));
+            itemF->setToolTip(QString());
         }
 
         const QColor rowBg = isRowActive ? QColor(0, 229, 255, 36) : QColor(0, 0, 0, 0);
-        for (int col = 0; col < 4; ++col) {
+        for (int col = 0; col < 3; ++col) {
             updateItemBg(markerTable_->item(static_cast<int>(i), col), rowBg);
         }
     }
 
-    // 5. 更新全标记多路差分卡片看板 (Delta Cards M2~M4 vs M1)
+    // 5. 更新全标记差分表 (Delta Table M2~M4 vs M1)
     const bool m1Enabled = plot_->isMarkerEnabled(0U);
-    for (std::size_t i = 0; i < 3; ++i) {
-        if (!deltaCards_[i] || !deltaCardTitleLabels_[i] || !deltaCardValueLabels_[i]) {
-            continue;
-        }
-        const std::size_t markerIdx = i + 1U;
+    for (int row = 0; row < 3; ++row) {
+        const std::size_t markerIdx = static_cast<std::size_t>(row + 1);
         const bool mEnabled = plot_->isMarkerEnabled(markerIdx);
         const bool isCardActive = (markerIdx == active);
 
-        const QString activeBorder = isCardActive
-            ? QStringLiteral("border: 1.5px solid %1; background-color: #0E2233;").arg(markerColors[markerIdx].name())
-            : QStringLiteral("border: 1px solid #1E3347; background-color: #0A141E;");
-        deltaCards_[i]->setStyleSheet(QStringLiteral(
-            "QFrame {"
-            "  %1"
-            "  border-radius: 5px;"
-            "  padding: 4px 8px;"
-            "}"
-            "QFrame:hover {"
-            "  background-color: #12283D;"
-            "  border: 1px solid %2;"
-            "}"
-        ).arg(activeBorder, markerColors[markerIdx].name()));
+        auto* itemM = deltaTable_->item(row, 0);
+        auto* itemF = deltaTable_->item(row, 1);
+        auto* itemA = deltaTable_->item(row, 2);
+        QString freqText = QStringLiteral("--");
+        QString ampText = QStringLiteral("--");
+        QString tooltip;
 
-        if (mEnabled && m1Enabled) {
+        if (!mEnabled) {
+            freqText = tr("未启用");
+            tooltip = tr("启用 M%1 后自动测量相对 M1 的差分").arg(markerIdx + 1U);
+        } else if (!m1Enabled) {
+            freqText = tr("缺失 M1");
+            tooltip = tr("需启用 M1 作为参考基准");
+        } else {
             const auto d = plot_->deltaMarkerMeasurement(markerIdx, 0U);
             if (d.valid) {
                 const QString signA = d.amplitudeDelta >= 0 ? QStringLiteral("+") : QString();
-                deltaCardTitleLabels_[i]->setText(
-                    QStringLiteral("● M%1 - M1 (%2)").arg(markerIdx + 1U).arg(isCardActive ? tr("当前活动") : tr("有效")));
-                deltaCardValueLabels_[i]->setText(
-                    QStringLiteral("ΔF: %1\nΔA: %2%3 dB")
-                        .arg(formatFrequencyDelta(d.frequencyDeltaHz))
-                        .arg(signA)
-                        .arg(d.amplitudeDelta, 0, 'f', 2));
-                deltaCardValueLabels_[i]->setStyleSheet(QStringLiteral("color: #FFFFFF; font-weight: bold;"));
-                continue;
+                freqText = formatMarkerFrequency(d.frequencyDeltaHz);
+                ampText = QStringLiteral("%1%2 dB").arg(signA).arg(d.amplitudeDelta, 0, 'f', 2);
+                tooltip = tr("ΔF：%1 Hz\nΔA：%2 dB")
+                              .arg(d.frequencyDeltaHz, 0, 'f', 0)
+                              .arg(d.amplitudeDelta, 0, 'f', 2);
             }
         }
 
-        if (!m1Enabled && mEnabled) {
-            deltaCardTitleLabels_[i]->setText(QStringLiteral("○ M%1 - M1 (缺失基准)").arg(markerIdx + 1U));
-            deltaCardValueLabels_[i]->setText(tr("需启用 M1 作为参考基准"));
-            deltaCardValueLabels_[i]->setStyleSheet(QStringLiteral("color: #E57373;"));
-        } else if (!mEnabled) {
-            deltaCardTitleLabels_[i]->setText(QStringLiteral("○ M%1 - M1 (未启用)").arg(markerIdx + 1U));
-            deltaCardValueLabels_[i]->setText(tr("点击启用 M%1 测量相对差分").arg(markerIdx + 1U));
-            deltaCardValueLabels_[i]->setStyleSheet(QStringLiteral("color: #607D8B;"));
-        } else {
-            deltaCardTitleLabels_[i]->setText(QStringLiteral("○ M%1 - M1").arg(markerIdx + 1U));
-            deltaCardValueLabels_[i]->setText(QStringLiteral("--"));
-            deltaCardValueLabels_[i]->setStyleSheet(QStringLiteral("color: #607D8B;"));
+        itemM->setText(QStringLiteral("%1 M%2")
+                           .arg(mEnabled ? QStringLiteral("●") : QStringLiteral("○"))
+                           .arg(markerIdx + 1U));
+        itemM->setForeground(markerColors[markerIdx]);
+        itemF->setText(freqText);
+        itemA->setText(ampText);
+        itemF->setToolTip(tooltip);
+        itemA->setToolTip(tooltip);
+        itemM->setToolTip(isCardActive ? tr("当前活动标记") : tr("点击切换为活动标记"));
+
+        const QColor rowBg = isCardActive ? QColor(0, 229, 255, 36) : QColor(0, 0, 0, 0);
+        for (int col = 0; col < 3; ++col) {
+            if (auto* item = deltaTable_->item(row, col)) {
+                item->setBackground(rowBg);
+            }
         }
+    }
+}
+
+void MainWindow::syncMenuStates()
+{
+    const auto syncGroup = [](QActionGroup* group, const QVariant& currentData) {
+        if (!group) {
+            return;
+        }
+        const QSignalBlocker blocker(group);
+        for (QAction* action : group->actions()) {
+            action->setChecked(action->data() == currentData);
+        }
+    };
+
+    if (displayViewModeCombo_) {
+        syncGroup(viewModeActionGroup_, displayViewModeCombo_->currentData());
+    }
+    if (waterfallColormapCombo_) {
+        syncGroup(colormapActionGroup_, waterfallColormapCombo_->currentData());
+    }
+    if (sourceKindCombo_) {
+        syncGroup(sourceKindActionGroup_, sourceKindCombo_->currentData());
+    }
+    if (traceModeCombo_) {
+        syncGroup(traceModeActionGroup_, traceModeCombo_->currentData());
+    }
+    if (activeMarkerCombo_) {
+        syncGroup(activeMarkerActionGroup_, activeMarkerCombo_->currentData());
+    }
+    if (spanPlanCombo_) {
+        syncGroup(spanPlanActionGroup_, spanPlanCombo_->currentData());
+    }
+    if (gridAction_) {
+        const QSignalBlocker blocker(gridAction_);
+        gridAction_->setChecked(plotGridVisible_);
+    }
+
+    const SourceState state = source_ ? source_->state() : SourceState::Stopped;
+    const bool running = state == SourceState::Running
+        || state == SourceState::Starting;
+    if (acquisitionToggleAction_) {
+        acquisitionToggleAction_->setText(
+            running ? tr("停止采集") : tr("开始 / 连续采集"));
+    }
+    if (pauseResumeAction_) {
+        const bool paused = state == SourceState::Paused;
+        pauseResumeAction_->setEnabled(paused || state == SourceState::Running);
+        pauseResumeAction_->setText(paused ? tr("继续采集") : tr("暂停采集"));
+    }
+    if (singleAcquisitionAction_) {
+        singleAcquisitionAction_->setEnabled(!running);
+    }
+
+    const bool isDma = dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr;
+    const bool fixedGeometry = usesFixedFrameGeometry();
+    if (quickSpanMenuAction_) {
+        quickSpanMenuAction_->setEnabled(!fixedGeometry);
+    }
+    if (spanPlanMenuAction_) {
+        spanPlanMenuAction_->setEnabled(isDma);
+    }
+    if (traceModeMenuAction_) {
+        traceModeMenuAction_->setEnabled(!fixedGeometry);
+    }
+    if (clearTraceAction_) {
+        clearTraceAction_->setEnabled(!fixedGeometry);
+    }
+    if (clearWaterfallAction_) {
+        clearWaterfallAction_->setEnabled(waterfallPlot_ != nullptr);
+    }
+    if (hardwareDialogAction_) {
+        hardwareDialogAction_->setEnabled(isDma);
     }
 }
 
@@ -1886,83 +2110,143 @@ void MainWindow::handleExportFinished()
 
 void MainWindow::showShortcutsDialog()
 {
-    QMessageBox box(this);
-    box.setWindowTitle(tr("快捷键说明"));
-    box.setTextFormat(Qt::RichText);
-    box.setText(tr(
-        "<h3>⌨️ RTSA 快捷键参考</h3>"
-        "<table border='0' cellpadding='4' cellspacing='0' style='font-size: 12px; color: #cfd8dc;'>"
-        "<tr><td><b>F5</b></td><td>自动设置 (Auto Set)</td></tr>"
-        "<tr><td><b>空格键 (Space)</b></td><td>开始 / 停止采集切换</td></tr>"
-        "<tr><td><b>F7</b></td><td>单次扫描采集</td></tr>"
-        "<tr><td><b>F11</b></td><td>全屏模式切换 (ESC 退出)</td></tr>"
-        "<tr><td><b>Ctrl + G</b></td><td>显示 / 隐藏网格 (Toggle Grid)</td></tr>"
-        "<tr><td><b>Ctrl + 0</b></td><td>重置频率范围 (Reset Span)</td></tr>"
-        "<tr><td><b>M</b></td><td>活动标记峰值搜索 (Peak Search)</td></tr>"
-        "<tr><td><b>Ctrl + E</b></td><td>导出当前频谱为 CSV 数据</td></tr>"
-        "<tr><td><b>Ctrl + S</b></td><td>保存当前频谱分析仪截图</td></tr>"
-        "<tr><td><b>Alt + F4</b></td><td>退出软件</td></tr>"
-        "</table>"
-        "<hr>"
-        "<h4>🖱️ 鼠标与手势交互</h4>"
-        "<ul>"
-        "<li><b>滚轮滚动</b>：以鼠标所在频点为中心缩放 Span</li>"
-        "<li><b>左键拖拽</b>：平移中心频率 (Pan)</li>"
-        "<li><b>左键框选</b>：局部放大选中频段与幅度矩形</li>"
-        "<li><b>双击画布</b>：重置频率范围与幅度刻度</li>"
-        "</ul>"
-    ));
-    box.setIcon(QMessageBox::Information);
-    box.exec();
+    QString html = QStringLiteral(
+        "<html><body style=\"color:#cbd5e1;\">"
+        "<p style=\"color:#78909c; font-size:12px; margin:0px 0px 6px 0px;\">%1</p>"
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">")
+        .arg(tr("常用键盘快捷键与画布交互方式"));
+    html += helpGroup(tr("采集与运行"));
+    html += helpShortcut(QStringLiteral("Space"), tr("开始 / 停止连续采集"));
+    html += helpShortcut(QStringLiteral("F7"), tr("执行单次采集"));
+    html += helpShortcut(QStringLiteral("F8"), tr("暂停 / 继续采集"));
+    html += helpGroup(tr("频率、幅度与显示"));
+    html += helpShortcut(QStringLiteral("F5"), tr("Auto Set（自动设置）"));
+    html += helpShortcut(QStringLiteral("Ctrl+R"), tr("自动适配幅度范围"));
+    html += helpShortcut(QStringLiteral("Ctrl+0"), tr("重置频率范围"));
+    html += helpShortcut(QStringLiteral("Ctrl+G"), tr("显示 / 隐藏网格"));
+    html += helpShortcut(QStringLiteral("F11"), tr("进入 / 退出全屏"));
+    html += helpShortcut(QStringLiteral("Esc"), tr("退出全屏"));
+    html += helpGroup(tr("标记与测量"));
+    html += helpShortcut(QStringLiteral("M"), tr("搜索活动标记最高峰"));
+    html += helpShortcut(QStringLiteral("Ctrl+←"), tr("移动到上一个峰值"));
+    html += helpShortcut(QStringLiteral("Ctrl+→"), tr("移动到下一个峰值"));
+    html += helpGroup(tr("文件"));
+    html += helpShortcut(QStringLiteral("Ctrl+E"), tr("导出当前频谱 CSV"));
+    html += helpShortcut(QStringLiteral("Ctrl+S"), tr("保存频谱截图"));
+    html += helpShortcut(QStringLiteral("Alt+F4"), tr("退出软件"));
+    html += helpGroup(tr("鼠标与手势"));
+    html += helpShortcut(tr("滚轮"), tr("以鼠标所在频点为中心缩放 Span"));
+    html += helpShortcut(tr("左键拖拽"), tr("平移中心频率"));
+    html += helpShortcut(tr("左键框选"), tr("框选频段与幅度范围进行局部放大"));
+    html += helpShortcut(tr("双击画布"), tr("重置频率范围与幅度刻度"));
+    html += QStringLiteral("</table></body></html>");
+
+    showHelpDocument(
+        this,
+        tr("快捷键说明"),
+        tr("快捷键与交互"),
+        tr("SpectrumPro · 键盘快捷键与画布操作"),
+        html);
 }
 
 void MainWindow::showUserGuideDialog()
 {
-    QMessageBox box(this);
-    box.setWindowTitle(tr("RTSA 实时频谱分析仪操作指南"));
-    box.setTextFormat(Qt::RichText);
-    box.setText(tr(
-        "<h3>📖 RTSA 快速操作指南</h3>"
-        "<ol style='font-size: 12px; line-height: 1.6; color: #cfd8dc;'>"
-        "<li><b>数据源与频率设置</b>：<br>"
-        "在【频率与幅度】选项卡中设置中心频率、Span 频宽、FFT 频点数与输入帧率。支持通过滚轮或键盘微调，未聚焦时滚轮不误触。</li>"
-        "<li><b>幅度与坐标刻度</b>：<br>"
-        "设置参考电平 (Ref Level)、底电平 (Bottom Level) 或直接使用 <code>Ctrl+R</code> 自动适配最佳动态范围。</li>"
-        "<li><b>显示与视觉定制</b>：<br>"
-        "通过顶部【显示】菜单，可实时切换经典深黑/深海科技/复古纯黑/明亮浅色主题或自定义绘图区背景色，并提供 6 种经典荧光曲线颜色、自定义色及 1~4 px 线宽与网格开关。</li>"
-        "<li><b>时频瀑布图分析</b>：<br>"
-        "在【迹线与瀑布】中可切换频谱、瀑布图或双屏联动。瀑布图严格按时间自顶向底连续流动，支持 Turbo、Viridis、Jet 等专业色谱。</li>"
-        "<li><b>标记与差分测量</b>：<br>"
-        "在【标记与测量】中支持 M1~M4 四组标记与 Delta 差分模式，按 <code>M</code> 键快速锁定最高峰值。</li>"
-        "<li><b>信道功率与选段分析</b>：<br>"
-        "设定测量起始与终止频点，点击“区间峰值”或“信道功率”实时计算选段总积分功率。</li>"
-        "</ol>"
-    ));
-    box.setIcon(QMessageBox::Information);
-    box.exec();
+    QString html = QStringLiteral(
+        "<html><body style=\"color:#cbd5e1;\">"
+        "<p style=\"color:#78909c; font-size:12px; margin:0px 0px 6px 0px;\">%1</p>"
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">")
+        .arg(tr("从数据源设置到标记测量的常用操作流程"));
+    html += helpSection(
+        1,
+        tr("数据源与频率设置"),
+        tr("在“频率与幅度”页选择模拟源、DMA 或回放，设置中心频率、Span、"
+           "FFT 点数和帧率。%1 切换连续采集，%2 执行单次采集。")
+            .arg(helpKey(QStringLiteral("Space")),
+                 helpKey(QStringLiteral("F7"))));
+    html += helpSection(
+        2,
+        tr("幅度与坐标刻度"),
+        tr("设置参考电平和底部电平；按 %1 自动适配当前频谱动态范围。"
+           "DMA 和回放模式下部分坐标参数由帧数据决定。")
+            .arg(helpKey(QStringLiteral("Ctrl+R"))));
+    html += helpSection(
+        3,
+        tr("采集状态控制"),
+        tr("按 %1 开始或停止连续采集，按 %2 暂停或继续。"
+           "状态栏会同步显示运行、暂停、停止和异常状态。")
+            .arg(helpKey(QStringLiteral("Space")),
+                 helpKey(QStringLiteral("F8"))));
+    html += helpSection(
+        4,
+        tr("显示与瀑布图"),
+        tr("在“显示”菜单切换频谱/瀑布视图、绘图区主题、曲线颜色与线宽、"
+           "网格和瀑布色表。%1 进入或退出全屏。")
+            .arg(helpKey(QStringLiteral("F11"))));
+    html += helpSection(
+        5,
+        tr("标记与差分测量"),
+        tr("“标记”页支持 M1～M4、Delta 差分和 Marker→中心频率。"
+           "按 %1 搜索最高峰，使用 %2 在相邻峰值之间移动。")
+            .arg(helpKey(QStringLiteral("M")),
+                 helpKey(QStringLiteral("Ctrl+← / Ctrl+→"))));
+    html += helpSection(
+        6,
+        tr("自动设置与范围恢复"),
+        tr("按 %1 执行 Auto Set，自动定位信号并设置中心频率和分析带宽；"
+           "按 %2 恢复完整频率范围。")
+            .arg(helpKey(QStringLiteral("F5")),
+                 helpKey(QStringLiteral("Ctrl+0"))));
+    html += helpSection(
+        7,
+        tr("导出与保存"),
+        tr("按 %1 导出频谱 CSV，按 %2 保存频谱截图；"
+           "模拟源下可从“文件”菜单保存当前场景。")
+            .arg(helpKey(QStringLiteral("Ctrl+E")),
+                 helpKey(QStringLiteral("Ctrl+S"))));
+    html += QStringLiteral("</table></body></html>");
+
+    showHelpDocument(
+        this,
+        tr("RTSA 实时频谱分析仪操作指南"),
+        tr("快速操作指南"),
+        tr("SpectrumPro · 大带宽实时频谱分析仪"),
+        html);
 }
 
 void MainWindow::showAboutDialog()
 {
-    QMessageBox aboutBox(this);
-    aboutBox.setWindowTitle(tr("关于 SpectrumPro 实时频谱分析系统"));
-    aboutBox.setTextFormat(Qt::RichText);
-    aboutBox.setText(tr(
-        "<h3>SpectrumPro - 大带宽实时频谱分析仪</h3>"
-        "<p><b>版本：</b>v2.0 Industrial Edition</p>"
-        "<p><b>渲染引擎：</b>Qt 6 / 高性能 CPU Raster 零拷贝双缓冲</p>"
-        "<p><b>时频架构：</b>无锁环形队列 (Lock-Free SPSC) + 连续瀑布图谱 (Spectrogram)</p>"
-        "<p><b>工业标准：</b>对标 Keysight / Rohde & Schwarz / Tektronix 射频仪器规范</p>"
-        "<hr>"
-        "<p style='color: #888;'>Copyright &copy; 2026 SpectrumPro Team. All rights reserved.</p>"
-    ));
-    const QIcon aboutIcon(QStringLiteral(":/icons/app.png"));
-    if (!aboutIcon.isNull()) {
-        aboutBox.setIconPixmap(aboutIcon.pixmap(64, 64));
-    } else {
-        aboutBox.setIcon(QMessageBox::Information);
-    }
-    aboutBox.exec();
+    const QString html = QStringLiteral(
+        "<html><body style=\"color:#cbd5e1;\">"
+        "<p style=\"color:#78909c; font-size:12px; margin:0px 0px 16px 0px;\">%1</p>"
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\">"
+        "<tr><td width=\"118\" style=\"padding:7px 12px 7px 0px; color:#94a3b8;\">%2</td>"
+        "<td style=\"padding:7px 0px; border-bottom:1px solid #1f2937;\">%3</td></tr>"
+        "<tr><td style=\"padding:7px 12px 7px 0px; color:#94a3b8;\">%4</td>"
+        "<td style=\"padding:7px 0px; border-bottom:1px solid #1f2937;\">%5</td></tr>"
+        "<tr><td style=\"padding:7px 12px 7px 0px; color:#94a3b8;\">%6</td>"
+        "<td style=\"padding:7px 0px; border-bottom:1px solid #1f2937;\">%7</td></tr>"
+        "<tr><td style=\"padding:7px 12px 7px 0px; color:#94a3b8;\">%8</td>"
+        "<td style=\"padding:7px 0px; border-bottom:1px solid #1f2937;\">%9</td></tr>"
+        "</table>"
+        "<p style=\"color:#64748b; font-size:11px; margin-top:20px;\">%10</p>"
+        "</body></html>")
+        .arg(tr("面向 RFSoC 平台的高性能实时频谱分析与瀑布图显示软件。"),
+             tr("版本"),
+             tr("v2.0 Industrial Edition"),
+             tr("渲染引擎"),
+             tr("Qt 6 / 高性能 CPU Raster 零拷贝双缓冲"),
+             tr("时频架构"),
+             tr("无锁环形队列 (Lock-Free SPSC) + 连续瀑布图谱"),
+             tr("工业标准"),
+             tr("对标 Keysight / Rohde & Schwarz / Tektronix 射频仪器规范"),
+             tr("Copyright © 2026 SpectrumPro Team. All rights reserved."));
+
+    showHelpDocument(
+        this,
+        tr("关于 SpectrumPro 实时频谱分析系统"),
+        tr("SpectrumPro"),
+        tr("大带宽实时频谱分析仪 · v2.0 Industrial Edition"),
+        html);
 }
 
 void MainWindow::showTelemetryDialog()
@@ -1979,36 +2263,250 @@ void MainWindow::buildMenuBar()
     auto* bar = menuBar();
     bar->clear();
 
-    // 1. File Menu
+    // 1. 文件
     auto* fileMenu = bar->addMenu(tr("文件 (&F)"));
+    fileMenu->setObjectName(QStringLiteral("menuFile"));
     auto* exportAction = fileMenu->addAction(tr("导出频谱 CSV (&E)..."), this, &MainWindow::exportCsv);
+    exportAction->setObjectName(QStringLiteral("actionExportCsv"));
     exportAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
     auto* screenshotAction = fileMenu->addAction(tr("保存屏幕截图 (&S)..."), this, &MainWindow::saveScreenshot);
+    screenshotAction->setObjectName(QStringLiteral("actionSaveScreenshot"));
     screenshotAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_S));
     saveScenarioAction_ = fileMenu->addAction(tr("保存模拟场景 (&C)..."), this, &MainWindow::saveSimulationScenario);
+    saveScenarioAction_->setObjectName(QStringLiteral("actionSaveScenario"));
     saveScenarioAction_->setVisible(simulationControl_ != nullptr);
     fileMenu->addSeparator();
     auto* closeAction = fileMenu->addAction(tr("退出 (&X)"), this, &QWidget::close);
+    closeAction->setObjectName(QStringLiteral("actionExit"));
     closeAction->setShortcut(QKeySequence(Qt::ALT | Qt::Key_F4));
 
-    // 2. Display Menu (显示菜单)
-    auto* displayMenu = bar->addMenu(tr("显示 (&D)"));
+    // 2. 采集：连续/单次、暂停与数据源切换
+    auto* acquisitionMenu = bar->addMenu(tr("采集 (&A)"));
+    acquisitionMenu->setObjectName(QStringLiteral("menuAcquisition"));
+    acquisitionToggleAction_ = acquisitionMenu->addAction(
+        tr("开始 / 停止采集"), this, &MainWindow::toggleAcquisition);
+    acquisitionToggleAction_->setObjectName(QStringLiteral("actionAcquisitionToggle"));
+    acquisitionToggleAction_->setShortcut(QKeySequence(Qt::Key_Space));
+    acquisitionToggleAction_->setToolTip(tr("切换连续采集状态（Space）"));
 
-    // 2.1 视图模式
+    pauseResumeAction_ = acquisitionMenu->addAction(
+        tr("暂停采集"), this, [this] {
+            if (source_->state() == SourceState::Paused) {
+                startAcquisition();
+            } else if (source_->state() == SourceState::Running) {
+                pauseAcquisition();
+            }
+        });
+    pauseResumeAction_->setObjectName(QStringLiteral("actionAcquisitionPause"));
+    pauseResumeAction_->setShortcut(QKeySequence(Qt::Key_F8));
+
+    singleAcquisitionAction_ = acquisitionMenu->addAction(
+        tr("单次采集"), this, &MainWindow::singleAcquisition);
+    singleAcquisitionAction_->setObjectName(QStringLiteral("actionAcquisitionSingle"));
+    singleAcquisitionAction_->setShortcut(QKeySequence(Qt::Key_F7));
+
+    acquisitionMenu->addSeparator();
+    auto* sourceMenu = acquisitionMenu->addMenu(tr("数据源 (&S)"));
+    sourceMenu->setObjectName(QStringLiteral("menuSourceKind"));
+    sourceKindActionGroup_ = new QActionGroup(this);
+    if (sourceKindCombo_) {
+        for (int index = 0; index < sourceKindCombo_->count(); ++index) {
+            auto* action = sourceMenu->addAction(sourceKindCombo_->itemText(index));
+            action->setObjectName(
+                QStringLiteral("actionSourceKind%1")
+                    .arg(sourceKindCombo_->itemData(index).toInt()));
+            action->setCheckable(true);
+            action->setData(sourceKindCombo_->itemData(index));
+            sourceKindActionGroup_->addAction(action);
+            connect(action, &QAction::triggered, this, [this, index] {
+                if (sourceKindCombo_) {
+                    sourceKindCombo_->setCurrentIndex(index);
+                }
+            });
+        }
+        connect(sourceKindCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) { syncMenuStates(); });
+    }
+
+    // 3. 设置：自动设置、幅度适配、频率范围、分析与常用带宽
+    auto* settingsMenu = bar->addMenu(tr("设置 (&S)"));
+    settingsMenu->setObjectName(QStringLiteral("menuSettings"));
+    auto* autoTuneAction = settingsMenu->addAction(
+        tr("自动设置 (&Auto Set)"), this, &MainWindow::autoTune);
+    autoTuneAction->setObjectName(QStringLiteral("actionAutoSet"));
+    autoTuneAction->setShortcut(QKeySequence(Qt::Key_F5));
+
+    auto* autoRangeAction = settingsMenu->addAction(
+        tr("自动幅度范围"), this, &MainWindow::autoRangeAmplitude);
+    autoRangeAction->setObjectName(QStringLiteral("actionAutoRange"));
+    autoRangeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_R));
+
+    auto* resetRangeAction = settingsMenu->addAction(
+        tr("重置频率范围"), this, &MainWindow::resetFrequencyRange);
+    resetRangeAction->setObjectName(QStringLiteral("actionResetFrequencyRange"));
+    resetRangeAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_0));
+    settingsMenu->addSeparator();
+
+    auto* quickSpanMenu = settingsMenu->addMenu(tr("常用频宽"));
+    quickSpanMenu->setObjectName(QStringLiteral("menuQuickSpan"));
+    quickSpanMenuAction_ = quickSpanMenu->menuAction();
+    const struct QuickSpanMenuEntry {
+        QString label;
+        double spanHz;
+    } quickSpanEntries[] = {
+        { tr("10 MHz"), 10.0e6 },
+        { tr("20 MHz"), 20.0e6 },
+        { tr("50 MHz"), 50.0e6 },
+        { tr("100 MHz"), 100.0e6 },
+        { tr("200 MHz"), 200.0e6 },
+        { tr("500 MHz"), 500.0e6 },
+        { tr("1 GHz"), 1000.0e6 },
+        { tr("全频宽"), 0.0 }
+    };
+    for (const auto& entry : quickSpanEntries) {
+        auto* action = quickSpanMenu->addAction(entry.label, [this, spanHz = entry.spanHz] {
+            setQuickSpan(spanHz <= 0.0 ? fullRangeSpanHz_ : spanHz);
+        });
+        action->setData(entry.spanHz);
+    }
+
+    auto* spanPlanMenu = settingsMenu->addMenu(tr("分析带宽"));
+    spanPlanMenu->setObjectName(QStringLiteral("menuAnalysisBandwidth"));
+    spanPlanMenuAction_ = spanPlanMenu->menuAction();
+    spanPlanActionGroup_ = new QActionGroup(this);
+    if (spanPlanCombo_) {
+        for (int index = 0; index < spanPlanCombo_->count(); ++index) {
+            auto* action = spanPlanMenu->addAction(spanPlanCombo_->itemText(index));
+            action->setCheckable(true);
+            action->setData(spanPlanCombo_->itemData(index));
+            spanPlanActionGroup_->addAction(action);
+            connect(action, &QAction::triggered, this, [this, index] {
+                if (spanPlanCombo_) {
+                    spanPlanCombo_->setCurrentIndex(index);
+                }
+            });
+        }
+        connect(spanPlanCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) { syncMenuStates(); });
+    }
+
+    // 4. 轨迹：现有轨迹模式与历史清除
+    auto* traceMenu = bar->addMenu(tr("轨迹 (&T)"));
+    traceMenu->setObjectName(QStringLiteral("menuTrace"));
+    auto* traceModeMenu = traceMenu->addMenu(tr("轨迹模式"));
+    traceModeMenu->setObjectName(QStringLiteral("menuTraceMode"));
+    traceModeMenuAction_ = traceModeMenu->menuAction();
+    traceModeActionGroup_ = new QActionGroup(this);
+    if (traceModeCombo_) {
+        for (int index = 0; index < traceModeCombo_->count(); ++index) {
+            auto* action = traceModeMenu->addAction(traceModeCombo_->itemText(index));
+            action->setObjectName(
+                QStringLiteral("actionTraceMode%1")
+                    .arg(traceModeCombo_->itemData(index).toInt()));
+            action->setCheckable(true);
+            action->setData(traceModeCombo_->itemData(index));
+            traceModeActionGroup_->addAction(action);
+            connect(action, &QAction::triggered, this, [this, index] {
+                if (traceModeCombo_) {
+                    traceModeCombo_->setCurrentIndex(index);
+                }
+            });
+        }
+        connect(traceModeCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) { syncMenuStates(); });
+    }
+    traceMenu->addSeparator();
+    clearTraceAction_ = traceMenu->addAction(tr("清除历史轨迹"), this, [this] {
+        pipeline_.resetTrace();
+    });
+    clearTraceAction_->setObjectName(QStringLiteral("actionClearTrace"));
+
+    // 5. 标记：活动标记、峰值搜索、差分与清除
+    auto* markerMenu = bar->addMenu(tr("标记 (&M)"));
+    markerMenu->setObjectName(QStringLiteral("menuMarker"));
+    auto* activeMarkerMenu = markerMenu->addMenu(tr("活动标记"));
+    activeMarkerMenu->setObjectName(QStringLiteral("menuActiveMarker"));
+    activeMarkerActionGroup_ = new QActionGroup(this);
+    if (activeMarkerCombo_) {
+        for (int index = 0; index < activeMarkerCombo_->count(); ++index) {
+            auto* action = activeMarkerMenu->addAction(activeMarkerCombo_->itemText(index));
+            action->setObjectName(
+                QStringLiteral("actionActiveMarkerM%1").arg(index + 1));
+            action->setCheckable(true);
+            action->setData(activeMarkerCombo_->itemData(index));
+            activeMarkerActionGroup_->addAction(action);
+            connect(action, &QAction::triggered, this, [this, index] {
+                if (activeMarkerCombo_) {
+                    activeMarkerCombo_->setCurrentIndex(index);
+                }
+            });
+        }
+        connect(activeMarkerCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) { syncMenuStates(); });
+    }
+    markerMenu->addSeparator();
+    auto* peakSearchAction = markerMenu->addAction(
+        tr("搜索最高峰"), this, [this] {
+            plot_->peakSearch();
+            refreshMarkerLabels();
+        });
+    peakSearchAction->setObjectName(QStringLiteral("actionPeakSearch"));
+    peakSearchAction->setShortcut(QKeySequence(Qt::Key_M));
+
+    auto* previousPeakAction = markerMenu->addAction(
+        tr("上一个峰值"), this, [this] {
+            plot_->previousPeak();
+            refreshMarkerLabels();
+        });
+    previousPeakAction->setObjectName(QStringLiteral("actionPreviousPeak"));
+    previousPeakAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Left));
+
+    auto* nextPeakAction = markerMenu->addAction(
+        tr("下一个峰值"), this, [this] {
+            plot_->nextPeak();
+            refreshMarkerLabels();
+        });
+    nextPeakAction->setObjectName(QStringLiteral("actionNextPeak"));
+    nextPeakAction->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_Right));
+    markerMenu->addSeparator();
+
+    auto* markerToCenterAction = markerMenu->addAction(
+        tr("标记 → 中心频率"), this, &MainWindow::markerToCenter);
+    markerToCenterAction->setObjectName(QStringLiteral("actionMarkerToCenter"));
+    auto* clearMarkerAction = markerMenu->addAction(
+        tr("清除当前标记"), this, [this] {
+            plot_->clearMarker();
+            refreshMarkerLabels();
+        });
+    clearMarkerAction->setObjectName(QStringLiteral("actionClearMarker"));
+    auto* clearAllMarkersAction = markerMenu->addAction(
+        tr("清除全部标记"), this, [this] {
+            plot_->clearAllMarkers();
+            refreshMarkerLabels();
+        });
+    clearAllMarkersAction->setObjectName(QStringLiteral("actionClearAllMarkers"));
+
+    // 6. 显示
+    auto* displayMenu = bar->addMenu(tr("显示 (&D)"));
+    displayMenu->setObjectName(QStringLiteral("menuDisplay"));
+
+    // 6.1 视图模式
     auto* viewModeMenu = displayMenu->addMenu(tr("视图模式 (&V)"));
+    viewModeMenu->setObjectName(QStringLiteral("menuViewMode"));
     viewModeActionGroup_ = new QActionGroup(this);
 
     auto* dualViewAction = viewModeMenu->addAction(tr("双视图分屏 (Dual View)"), [this] {
         setDisplayViewMode(2);
     });
+    dualViewAction->setObjectName(QStringLiteral("actionViewModeDual"));
     dualViewAction->setCheckable(true);
-    dualViewAction->setChecked(true);
     dualViewAction->setData(2);
     viewModeActionGroup_->addAction(dualViewAction);
 
     auto* spectrumOnlyAction = viewModeMenu->addAction(tr("仅频谱图 (Spectrum Only)"), [this] {
         setDisplayViewMode(0);
     });
+    spectrumOnlyAction->setObjectName(QStringLiteral("actionViewModeSpectrum"));
     spectrumOnlyAction->setCheckable(true);
     spectrumOnlyAction->setData(0);
     viewModeActionGroup_->addAction(spectrumOnlyAction);
@@ -2016,14 +2514,16 @@ void MainWindow::buildMenuBar()
     auto* waterfallOnlyAction = viewModeMenu->addAction(tr("仅瀑布图 (Waterfall Only)"), [this] {
         setDisplayViewMode(1);
     });
+    waterfallOnlyAction->setObjectName(QStringLiteral("actionViewModeWaterfall"));
     waterfallOnlyAction->setCheckable(true);
     waterfallOnlyAction->setData(1);
     viewModeActionGroup_->addAction(waterfallOnlyAction);
 
     displayMenu->addSeparator();
 
-    // 2.2 绘图区主题 (Plot Area Theme)
+    // 6.2 绘图区主题
     auto* themeMenu = displayMenu->addMenu(tr("绘图区主题 (&T)"));
+    themeMenu->setObjectName(QStringLiteral("menuPlotTheme"));
     themeActionGroup_ = new QActionGroup(this);
 
     struct ThemeEntry {
@@ -2055,8 +2555,9 @@ void MainWindow::buildMenuBar()
     customThemeAction_->setData(4);
     themeActionGroup_->addAction(customThemeAction_);
 
-    // 2.3 曲线颜色 (Trace Color)
+    // 6.3 曲线颜色
     auto* colorMenu = displayMenu->addMenu(tr("曲线颜色 (&C)"));
+    colorMenu->setObjectName(QStringLiteral("menuTraceColor"));
     traceColorActionGroup_ = new QActionGroup(this);
 
     struct ColorEntry {
@@ -2090,8 +2591,9 @@ void MainWindow::buildMenuBar()
     customTraceColorAction_->setData(6);
     traceColorActionGroup_->addAction(customTraceColorAction_);
 
-    // 2.4 曲线线宽 (Trace Line Width)
+    // 6.4 曲线线宽
     auto* widthMenu = displayMenu->addMenu(tr("曲线线宽 (&W)"));
+    widthMenu->setObjectName(QStringLiteral("menuTraceWidth"));
     lineWidthActionGroup_ = new QActionGroup(this);
     const QString widthLabels[4] = {
         tr("1 px（精细）"),
@@ -2109,18 +2611,20 @@ void MainWindow::buildMenuBar()
         lineWidthActionGroup_->addAction(action);
     }
 
-    // 2.5 显示网格 (Grid)
+    // 6.5 显示网格
     gridAction_ = displayMenu->addAction(tr("显示网格 (&G)"), [this](bool checked) {
         setGridVisible(checked);
     });
+    gridAction_->setObjectName(QStringLiteral("actionShowGrid"));
     gridAction_->setCheckable(true);
     gridAction_->setChecked(true);
     gridAction_->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_G));
 
     displayMenu->addSeparator();
 
-    // 2.6 瀑布图色图 (Waterfall Colormap)
+    // 6.6 瀑布图
     auto* colormapMenu = displayMenu->addMenu(tr("瀑布图色图 (&M)"));
+    colormapMenu->setObjectName(QStringLiteral("menuWaterfallColormap"));
     colormapActionGroup_ = new QActionGroup(this);
     const struct ColormapEntry {
         QString name;
@@ -2142,20 +2646,51 @@ void MainWindow::buildMenuBar()
         colormapActionGroup_->addAction(action);
     }
 
-    displayMenu->addSeparator();
+    clearWaterfallAction_ = displayMenu->addAction(
+        tr("清除瀑布历史"), this, [this] {
+            if (waterfallPlot_) {
+                waterfallPlot_->clear();
+            }
+        });
+    clearWaterfallAction_->setObjectName(QStringLiteral("actionClearWaterfall"));
 
-    // 2.7 自动设置与全屏
-    auto* autoTuneAction = displayMenu->addAction(tr("自动设置 (&Auto Set)"), this, &MainWindow::autoTune);
-    autoTuneAction->setShortcut(QKeySequence(Qt::Key_F5));
+    displayMenu->addSeparator();
     auto* fullScreenAction = displayMenu->addAction(tr("全屏切换 (&Full Screen)"), this, &MainWindow::toggleFullScreen);
+    fullScreenAction->setObjectName(QStringLiteral("actionFullScreen"));
     fullScreenAction->setShortcut(QKeySequence(Qt::Key_F11));
 
-    // 3. Help Menu
+    // 7. 工具
+    auto* toolsMenu = bar->addMenu(tr("工具 (&O)"));
+    toolsMenu->setObjectName(QStringLiteral("menuTools"));
+    auto* telemetryAction = toolsMenu->addAction(
+        tr("实时遥测监控..."), this, &MainWindow::showTelemetryDialog);
+    telemetryAction->setObjectName(QStringLiteral("actionTelemetry"));
+    toolsMenu->addSeparator();
+    hardwareDialogAction_ = toolsMenu->addAction(
+        tr("高级硬件参数（工程模式）..."), this, [this] {
+            if (hardwareDialog_) {
+                hardwareDialog_->show();
+                hardwareDialog_->raise();
+                hardwareDialog_->activateWindow();
+            }
+        });
+    hardwareDialogAction_->setObjectName(QStringLiteral("actionHardwareDialog"));
+
+    // 8. 帮助
     auto* helpMenu = bar->addMenu(tr("帮助 (&H)"));
-    helpMenu->addAction(tr("快捷键设置 (&S)..."), this, &MainWindow::showShortcutsDialog);
-    helpMenu->addAction(tr("操作指南 (&G)..."), this, &MainWindow::showUserGuideDialog);
+    helpMenu->setObjectName(QStringLiteral("menuHelp"));
+    auto* shortcutsAction = helpMenu->addAction(
+        tr("快捷键说明 (&S)..."), this, &MainWindow::showShortcutsDialog);
+    shortcutsAction->setObjectName(QStringLiteral("actionShowShortcuts"));
+    auto* guideAction = helpMenu->addAction(
+        tr("操作指南 (&G)..."), this, &MainWindow::showUserGuideDialog);
+    guideAction->setObjectName(QStringLiteral("actionShowGuide"));
     helpMenu->addSeparator();
-    helpMenu->addAction(tr("关于软件 (&A)..."), this, &MainWindow::showAboutDialog);
+    auto* aboutAction = helpMenu->addAction(
+        tr("关于软件 (&A)..."), this, &MainWindow::showAboutDialog);
+    aboutAction->setObjectName(QStringLiteral("actionShowAbout"));
+
+    syncMenuStates();
 }
 
 void MainWindow::buildStatusBar()
@@ -2166,7 +2701,7 @@ void MainWindow::buildStatusBar()
     statusStateChip_ = new QLabel(this);
     statusStateChip_->setObjectName(QStringLiteral("statusStateChip"));
     statusStateChip_->setStyleSheet(
-        QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #263238; color: #b0bec5; }"));
+        QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #1b2430; color: #94a3b8; border: 1px solid #3b4a5a; }"));
     statusStateChip_->setText(tr("【■ 已停止】"));
     bar->addWidget(statusStateChip_);
 
@@ -2178,7 +2713,6 @@ void MainWindow::buildStatusBar()
 
 void MainWindow::buildUi()
 {
-    buildMenuBar();
     buildStatusBar();
 
     auto* central = new QWidget(this);
@@ -2217,6 +2751,7 @@ void MainWindow::buildUi()
 
     layout->addWidget(mainSplitter_);
     setCentralWidget(central);
+    buildMenuBar();
 }
 
 QWidget* MainWindow::buildControlPanel()
@@ -2238,26 +2773,26 @@ QWidget* MainWindow::buildControlPanel()
     startStopButton_->setMinimumHeight(38);
     startStopButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 13px; font-weight: bold; color: #00e676; "
-        "  background-color: #0d2315; border: 1.5px solid #00e676; "
+        "  font-size: 13px; font-weight: bold; color: #00e5b0; "
+        "  background-color: #0b2a26; border: 1.5px solid #00c9a0; "
         "  border-radius: 3px; padding: 6px 12px; "
         "} "
-        "QPushButton:hover { background-color: #153822; border-color: #69f0ae; color: #69f0ae; } "
-        "QPushButton:pressed { background-color: #1f4f30; } "
-        "QPushButton:disabled { color: #5a7364; border-color: #2e4737; background-color: #121c15; }"));
+        "QPushButton:hover { background-color: #123b33; border-color: #5cf2d0; color: #5cf2d0; } "
+        "QPushButton:pressed { background-color: #1a5548; } "
+        "QPushButton:disabled { color: #4e6e64; border-color: #245247; background-color: #0e1a17; }"));
 
     singleButton_ = new QPushButton(tr("○  单次"), acqBox);
     singleButton_->setObjectName(QStringLiteral("singleButton"));
     singleButton_->setMinimumHeight(38);
     singleButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 12px; font-weight: bold; color: #cfd8dc; "
-        "  background-color: #1e2631; border: 1.5px solid #37474f; "
+        "  font-size: 12px; font-weight: bold; color: #cbd5e1; "
+        "  background-color: #1b2430; border: 1.5px solid #3b4a5a; "
         "  border-radius: 3px; padding: 6px 12px; "
         "} "
-        "QPushButton:hover { background-color: #2b3644; border-color: #546e7a; color: #eceff1; } "
-        "QPushButton:pressed { background-color: #161c24; } "
-        "QPushButton:disabled { color: #607d8b; border-color: #263238; background-color: #161c22; }"));
+        "QPushButton:hover { background-color: #243241; border-color: #22d3ee; color: #e6f7ff; } "
+        "QPushButton:pressed { background-color: #111827; } "
+        "QPushButton:disabled { color: #64748b; border-color: #263241; background-color: #151c25; }"));
 
     acqLayout->addWidget(startStopButton_, 0, 0);
     acqLayout->addWidget(singleButton_, 0, 1);
@@ -2276,7 +2811,6 @@ QWidget* MainWindow::buildControlPanel()
     freqAmpLayout->setContentsMargins(2, 4, 2, 4);
     freqAmpLayout->setSpacing(6);
     freqAmpLayout->addWidget(buildSourceGroup());
-    freqAmpLayout->addWidget(buildHardwareGroup());
     freqAmpLayout->addWidget(buildDisplayGroup());
     freqAmpLayout->addStretch(1);
 
@@ -2330,6 +2864,20 @@ QWidget* MainWindow::buildControlPanel()
 
     layout->addWidget(mainTabWidget_, 1);
 
+    // Engineering-only hardware controls live in a separate dialog.  Normal
+    // users choose an analysis span (see buildSourceGroup) and the software
+    // selects CIC/HB internally.
+    hardwareDialog_ = new QDialog(this);
+    hardwareDialog_->setObjectName(QStringLiteral("hardwareDialog"));
+    hardwareDialog_->setWindowTitle(tr("高级硬件参数（工程模式）"));
+    hardwareDialog_->resize(440, 560);
+    auto* hardwareDialogLayout = new QVBoxLayout(hardwareDialog_);
+    hardwareDialogLayout->addWidget(buildHardwareGroup());
+    auto* hardwareCloseButton = new QPushButton(tr("关闭"), hardwareDialog_);
+    connect(hardwareCloseButton, &QPushButton::clicked,
+            hardwareDialog_, &QDialog::accept);
+    hardwareDialogLayout->addWidget(hardwareCloseButton);
+
     // Hidden host for file operation widgets so actions & unit tests retain object access
     auto* fileHost = new QWidget(panel);
     fileHost->setVisible(false);
@@ -2366,6 +2914,12 @@ QWidget* MainWindow::buildSourceGroup()
     sourceKindCombo_->addItem(tr("AXI DMA 硬件源 (DMA)"), static_cast<int>(SpectrumSourceKind::Dma));
     sourceKindCombo_->addItem(tr("离线回放 (Replay dump)"), static_cast<int>(SpectrumSourceKind::Replay));
 
+    dmaModeCombo_ = new QComboBox(group);
+    dmaModeCombo_->setObjectName(QStringLiteral("dmaMode"));
+    dmaModeCombo_->addItem(tr("内部 DDS（链路自检）"), 1);
+    dmaModeCombo_->addItem(tr("RFADC0"), 2);
+    dmaModeCombo_->addItem(tr("RFADC1"), 3);
+
     centerFrequencySpin_ = new FrequencySpinBox(group);
     centerFrequencySpin_->setObjectName(QStringLiteral("centerFrequencyMHz"));
     centerFrequencySpin_->setFrequencyRangeHz(0.0, 20.0e9);
@@ -2377,6 +2931,71 @@ QWidget* MainWindow::buildSourceGroup()
     spanSpin_->setFrequencyRangeHz(1.0e3, 10.0e9);
     spanSpin_->setFrequencyHz(200.0e6);
     spanSpin_->setKeyboardTracking(false);
+
+    spanPlanCombo_ = new QComboBox(group);
+    spanPlanCombo_->setObjectName(QStringLiteral("spanPlan"));
+    spanPlanCombo_->setToolTip(
+        tr("选择分析带宽；软件会自动选择 CIC/HB 抽取配置，普通用户无需设置硬件参数。"));
+    {
+        struct SpanPlanEntry {
+            int cicRate;
+            int hbLevel;
+        };
+        static const SpanPlanEntry kSpanPlans[] = {
+            { 1, 0 },    // 312.5 MHz
+            { 1, 1 },    // 156.25 MHz
+            { 4, 0 },    // 78.125 MHz
+            { 8, 0 },    // 39.0625 MHz
+            { 16, 0 },   // 19.53125 MHz
+            { 8, 2 },    // 9.765625 MHz (calibration profile)
+            { 16, 2 },   // 4.8828125 MHz
+            { 32, 2 },   // 2.44140625 MHz
+            { 64, 2 },   // 1.220703125 MHz
+            { 128, 2 },  // 610.3515625 kHz
+            { 256, 2 },  // 305.17578125 kHz
+            { 512, 2 },  // 152.587890625 kHz
+            { 1024, 2 }, // 76.2939453125 kHz
+            { 2048, 2 }, // 38.14697265625 kHz
+            { 4096, 2 }, // 19.073486328125 kHz
+            { 8192, 2 }, // 9.5367431640625 kHz
+        };
+        for (const SpanPlanEntry& plan : kSpanPlans) {
+            const double planSpan = plDecimatedSampleRateHz(
+                static_cast<std::uint16_t>(plan.cicRate),
+                static_cast<std::uint8_t>(plan.hbLevel));
+            spanPlanCombo_->addItem(
+                formatFrequency(planSpan),
+                QPoint(plan.cicRate, plan.hbLevel));
+        }
+        const int defaultIndex = spanPlanCombo_->findData(QPoint(8, 2));
+        const QSignalBlocker blocker(spanPlanCombo_);
+        spanPlanCombo_->setCurrentIndex(defaultIndex >= 0 ? defaultIndex : 0);
+    }
+
+    spanPlanRow_ = new QWidget(group);
+    auto* spanPlanLayout = new QHBoxLayout(spanPlanRow_);
+    spanPlanLayout->setContentsMargins(0, 0, 0, 0);
+    spanPlanLayout->setSpacing(4);
+    spanPlanLayout->addWidget(spanPlanCombo_, 1);
+
+    rbwLabel_ = new QLabel(QStringLiteral("--"), group);
+    rbwLabel_->setObjectName(QStringLiteral("rbwLabel"));
+    rbwLabel_->setToolTip(
+        tr("RBW ≈ ENBW × Span / 频点数。当前 PL 固定 1024 点 FFT，"
+           "Blackman-Harris 窗 ENBW≈2.0063；后续可变 FFT 落地后可独立设置 RBW。"));
+
+    advancedHardwareButton_ = new QPushButton(tr("高级硬件参数（工程模式）..."), group);
+    advancedHardwareButton_->setObjectName(QStringLiteral("advancedHardwareButton"));
+    advancedHardwareButton_->setToolTip(
+        tr("仅供工程调试/标定：CIC 抽取、CIC 截位、HB 级数、Max Hold 帧数和 DDS 频率。"
+           "普通测量请使用上方的分析带宽和 RBW。"));
+    connect(advancedHardwareButton_, &QPushButton::clicked, this, [this] {
+        if (hardwareDialog_) {
+            hardwareDialog_->show();
+            hardwareDialog_->raise();
+            hardwareDialog_->activateWindow();
+        }
+    });
 
     startFrequencySpin_ = new FrequencySpinBox(group);
     startFrequencySpin_->setObjectName(QStringLiteral("startFrequencyMHz"));
@@ -2436,9 +3055,9 @@ QWidget* MainWindow::buildSourceGroup()
         auto* btn = new QPushButton(qs.label, quickSpanWidget_);
         btn->setMinimumHeight(24);
         btn->setStyleSheet(QStringLiteral(
-            "QPushButton { font-size: 11px; font-weight: bold; padding: 2px 4px; background-color: #1e2631; color: #b0bec5; border: 1px solid #37474f; border-radius: 3px; } "
-            "QPushButton:hover { background-color: #2b3644; color: #00e5ff; border-color: #00e5ff; } "
-            "QPushButton:pressed { background-color: #161c24; }"));
+            "QPushButton { font-size: 11px; font-weight: bold; padding: 2px 4px; background-color: #1b2430; color: #b0bec5; border: 1px solid #3b4a5a; border-radius: 3px; } "
+            "QPushButton:hover { background-color: #243241; color: #22d3ee; border-color: #22d3ee; } "
+            "QPushButton:pressed { background-color: #111827; }"));
         const double targetSpan = qs.spanHz;
         connect(btn, &QPushButton::clicked, this, [this, targetSpan] {
             setQuickSpan(targetSpan <= 0.0 ? fullRangeSpanHz_ : targetSpan);
@@ -2451,30 +3070,42 @@ QWidget* MainWindow::buildSourceGroup()
     }
 
     form->addRow(tr("数据源类型"), sourceKindCombo_);
+    form->addRow(tr("输入通道"), dmaModeCombo_);
+    dmaModeLabel_ = form->labelForField(dmaModeCombo_);
     form->addRow(tr("中心频率"), centerFrequencySpin_->createCompoundWidget(group));
+    form->addRow(tr("分析带宽"), spanPlanRow_);
+    spanPlanLabel_ = form->labelForField(spanPlanRow_);
     form->addRow(tr("显示频宽（Span）"), spanSpin_->createCompoundWidget(group));
+    form->addRow(tr("分辨率带宽 (RBW)"), rbwLabel_);
     form->addRow(tr("常用频宽"), quickSpanWidget_);
+    quickSpanLabel_ = form->labelForField(quickSpanWidget_);
     form->addRow(tr("起始频率"), startFrequencySpin_->createCompoundWidget(group));
     form->addRow(tr("终止频率"), stopFrequencySpin_->createCompoundWidget(group));
     form->addRow(tr("频点数"), fftSizeCombo_);
     form->addRow(tr("输入帧率"), sourceFrameRateSpin_);
+    sourceFrameRateLabel_ = form->labelForField(sourceFrameRateSpin_);
     form->addRow(tr("噪声底"), noiseFloorSpin_);
+    noiseFloorLabel_ = form->labelForField(noiseFloorSpin_);
+    form->addRow(tr("工程参数"), advancedHardwareButton_);
+    advancedHardwareLabel_ = form->labelForField(advancedHardwareButton_);
 
     return group;
 }
 
 QWidget* MainWindow::buildHardwareGroup()
 {
-    auto* group = new QGroupBox(tr("PL 硬件采集"), this);
+    auto* group = new QGroupBox(tr("高级硬件参数（工程模式）"), this);
     group->setObjectName(QStringLiteral("hardwareGroup"));
     hardwareGroup_ = group;
     auto* form = new QFormLayout(group);
 
-    dmaModeCombo_ = new QComboBox(group);
-    dmaModeCombo_->setObjectName(QStringLiteral("dmaMode"));
-    dmaModeCombo_->addItem(tr("内部 DDS（链路自检）"), 1);
-    dmaModeCombo_->addItem(tr("RFADC0"), 2);
-    dmaModeCombo_->addItem(tr("RFADC1"), 3);
+    auto* warning = new QLabel(
+        tr("以下为 PL 底层参数，仅供工程调试/标定；普通测量请使用“分析带宽”和“RBW”。"
+           "修改 CIC/HB/DDS 可能导致频谱不正确或帧率下降。"),
+        group);
+    warning->setWordWrap(true);
+    warning->setStyleSheet(QStringLiteral("color: #ffb74d; font-size: 11px;"));
+    form->addRow(warning);
 
     cicRateSpin_ = new QSpinBox(group);
     cicRateSpin_->setObjectName(QStringLiteral("cicRate"));
@@ -2526,12 +3157,11 @@ QWidget* MainWindow::buildHardwareGroup()
     auto* note = new QLabel(
         tr("参数实时下发到 PL；RFADC0/1 的中心频率直接驱动 RFDC 的 NCO，"
            "可调范围 0～2.5 GHz（需保证分析带宽落在第一奈奎斯特区内）。"
-           "CIC/HB/DDS/信号来源切换会有短暂重建间隙。"
+           "CIC/HB/DDS 切换会有短暂重建间隙。"
            "312.5 MHz 直通（CIC=1/HB=0）建议 Max Hold ≥16，以降低 DMA 帧率。"), group);
     note->setWordWrap(true);
     note->setStyleSheet(QStringLiteral("color: #90a4ae; font-size: 11px;"));
 
-    form->addRow(tr("信号来源"), dmaModeCombo_);
     form->addRow(tr("CIC 抽取"), cicRateSpin_);
     form->addRow(tr("CIC 截位"), cicTruncSpin_);
     form->addRow(tr("HB 级数"), hbLevelSpin_);
@@ -2571,11 +3201,11 @@ QWidget* MainWindow::buildDisplayGroup()
     autoTuneButton_->setMinimumHeight(34);
     autoTuneButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 12px; font-weight: bold; color: #00e5ff; "
-        "  background-color: #0b2533; border: 1.5px solid #00e5ff; "
+        "  font-size: 12px; font-weight: bold; color: #22d3ee; "
+        "  background-color: #0b2533; border: 1.5px solid #22d3ee; "
         "  border-radius: 3px; padding: 5px 10px; "
         "} "
-        "QPushButton:hover { background-color: #12384d; border-color: #80d8ff; color: #80d8ff; } "
+        "QPushButton:hover { background-color: #12384d; border-color: #67e8f9; color: #67e8f9; } "
         "QPushButton:pressed { background-color: #1a4d69; }"));
 
     fullScreenButton_ = new QPushButton(tr("⛶ 进入全屏 (F11)"), group);
@@ -2771,6 +3401,8 @@ QWidget* MainWindow::buildMarkerGroup()
 {
     auto* group = new QGroupBox(tr("标记控制 (Marker Controls)"), this);
     auto* form = new QFormLayout(group);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
 
     auto* markerSelectRow = new QWidget(group);
     auto* markerSelectLayout = new QHBoxLayout(markerSelectRow);
@@ -2800,6 +3432,8 @@ QWidget* MainWindow::buildMarkerGroup()
     markerFrequencySpin_->setFrequencyRangeHz(-5.0e9, 30.0e9);
     markerFrequencySpin_->setFrequencyHz(1000.0e6);
     markerFrequencySpin_->setEnabled(false);
+    markerFrequencySpin_->setMinimumWidth(0);
+    markerFrequencySpin_->setMaximumWidth(138);
 
     peakThresholdSpin_ = new QDoubleSpinBox(group);
     peakThresholdSpin_->setObjectName(QStringLiteral("peakThreshold"));
@@ -2808,23 +3442,31 @@ QWidget* MainWindow::buildMarkerGroup()
     peakThresholdSpin_->setValue(-100.0);
     peakThresholdSpin_->setSuffix(tr(" dBFS"));
 
-    peakButton_ = new QPushButton(tr("搜索峰值 (Peak)"), group);
+    peakButton_ = new QPushButton(tr("搜索峰值"), group);
     peakButton_->setObjectName(QStringLiteral("peakButton"));
-    previousPeakButton_ = new QPushButton(tr("◀ 上一峰值"), group);
+    peakButton_->setToolTip(tr("Peak Search：搜索当前视图最高峰"));
+    previousPeakButton_ = new QPushButton(tr("◀ 上一峰"), group);
     previousPeakButton_->setObjectName(QStringLiteral("previousPeakButton"));
-    nextPeakButton_ = new QPushButton(tr("下一峰值 ▶"), group);
+    previousPeakButton_->setToolTip(tr("Previous Peak：跳到上一个峰值"));
+    nextPeakButton_ = new QPushButton(tr("下一峰 ▶"), group);
     nextPeakButton_->setObjectName(QStringLiteral("nextPeakButton"));
+    nextPeakButton_->setToolTip(tr("Next Peak：跳到下一个峰值"));
 
     auto* peakButtons = new QWidget(group);
     auto* peakLayout = new QHBoxLayout(peakButtons);
     peakLayout->setContentsMargins(0, 0, 0, 0);
     peakLayout->setSpacing(4);
-    peakLayout->addWidget(previousPeakButton_);
-    peakLayout->addWidget(peakButton_);
-    peakLayout->addWidget(nextPeakButton_);
+    for (QPushButton* button : { previousPeakButton_, peakButton_, nextPeakButton_ }) {
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setMinimumWidth(0);
+    }
+    peakLayout->addWidget(previousPeakButton_, 1);
+    peakLayout->addWidget(peakButton_, 1);
+    peakLayout->addWidget(nextPeakButton_, 1);
 
-    markerToCenterButton_ = new QPushButton(tr("设为中心 (M->CF)"), group);
+    markerToCenterButton_ = new QPushButton(tr("M→中心"), group);
     markerToCenterButton_->setObjectName(QStringLiteral("markerToCenterButton"));
+    markerToCenterButton_->setToolTip(tr("Marker → Center Frequency：把活动标记设为中心频率"));
     clearMarkerButton_ = new QPushButton(tr("清除当前"), group);
     clearMarkerButton_->setObjectName(QStringLiteral("clearMarkerButton"));
     clearAllMarkersButton_ = new QPushButton(tr("清除全部"), group);
@@ -2834,12 +3476,25 @@ QWidget* MainWindow::buildMarkerGroup()
     auto* actionLayout = new QHBoxLayout(actionButtons);
     actionLayout->setContentsMargins(0, 0, 0, 0);
     actionLayout->setSpacing(4);
-    actionLayout->addWidget(markerToCenterButton_);
-    actionLayout->addWidget(clearMarkerButton_);
-    actionLayout->addWidget(clearAllMarkersButton_);
+    for (QPushButton* button : { markerToCenterButton_, clearMarkerButton_,
+                                 clearAllMarkersButton_ }) {
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setMinimumWidth(0);
+    }
+    actionLayout->addWidget(markerToCenterButton_, 1);
+    actionLayout->addWidget(clearMarkerButton_, 1);
+    actionLayout->addWidget(clearAllMarkersButton_, 1);
+
+    const QString compactMarkerButtonStyle =
+        QStringLiteral("QPushButton { padding: 3px 4px; font-size: 11px; }");
+    for (QPushButton* button : { previousPeakButton_, peakButton_, nextPeakButton_,
+                                 markerToCenterButton_, clearMarkerButton_,
+                                 clearAllMarkersButton_ }) {
+        button->setStyleSheet(compactMarkerButtonStyle);
+    }
 
     form->addRow(tr("活动标记"), markerSelectRow);
-    form->addRow(tr("标记频率"), markerFrequencySpin_->createCompoundWidget(group));
+    form->addRow(tr("频率"), markerFrequencySpin_->createCompoundWidget(group));
     form->addRow(tr("峰值门限"), peakThresholdSpin_);
     form->addRow(peakButtons);
     form->addRow(actionButtons);
@@ -2851,7 +3506,7 @@ QWidget* MainWindow::buildMarkerTableGroup()
 {
     auto* group = new QGroupBox(tr("标记参数与读数 (Marker Readouts)"), this);
     auto* vbox = new QVBoxLayout(group);
-    vbox->setSpacing(10);
+    vbox->setSpacing(6);
     vbox->setContentsMargins(8, 12, 8, 10);
 
     // 1. 活动标记主读数卡片 (Active Marker Card)
@@ -2865,30 +3520,31 @@ QWidget* MainWindow::buildMarkerTableGroup()
         "  padding: 6px 10px;"
         "}"
     ));
+    activeCard->setMinimumHeight(112);
     auto* cardLayout = new QVBoxLayout(activeCard);
     cardLayout->setContentsMargins(4, 4, 4, 4);
     cardLayout->setSpacing(6);
 
-    markerLabel_ = new QLabel(tr("○ M1 未启用\n(点击上方启用或搜索峰值)"), activeCard);
+    markerLabel_ = new QLabel(tr("○ M1 未启用\n点击上方启用或搜索峰值"), activeCard);
     markerLabel_->setObjectName(QStringLiteral("markerLabel"));
-    markerLabel_->setWordWrap(true);
+    markerLabel_->setWordWrap(false);
     markerLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     QFont monoFont(QStringLiteral("Consolas, Courier New, monospace"));
-    monoFont.setPointSize(11);
+    monoFont.setPointSize(10);
     monoFont.setBold(true);
     markerLabel_->setFont(monoFont);
     markerLabel_->setStyleSheet(QStringLiteral("color: #78909C; line-height: 140%;"));
 
-    activeMarkerDeltaLabel_ = new QLabel(tr("Δ 差分: ---"), activeCard);
+    activeMarkerDeltaLabel_ = new QLabel(tr("M1 [基准参考]\nΔF --\nΔA --"), activeCard);
     activeMarkerDeltaLabel_->setObjectName(QStringLiteral("activeMarkerDeltaLabel"));
-    activeMarkerDeltaLabel_->setWordWrap(true);
+    activeMarkerDeltaLabel_->setWordWrap(false);
     activeMarkerDeltaLabel_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     QFont deltaFont(QStringLiteral("Consolas, Courier New, monospace"));
-    deltaFont.setPointSize(10);
+    deltaFont.setPointSize(9);
     deltaFont.setBold(true);
     activeMarkerDeltaLabel_->setFont(deltaFont);
     activeMarkerDeltaLabel_->setStyleSheet(QStringLiteral(
-        "color: #80D8FF; background-color: #0D1E2D; border: 1px solid #1A3E5C; border-radius: 4px; padding: 4px 6px;"
+        "color: #22D3EE; background-color: #0B2533; border: 1px solid #155E75; border-radius: 4px; padding: 4px 6px;"
     ));
 
     cardLayout->addWidget(markerLabel_);
@@ -2896,29 +3552,35 @@ QWidget* MainWindow::buildMarkerTableGroup()
     vbox->addWidget(activeCard);
 
     // 2. 多标记一览表 (Multi-Marker Table)
-    markerTable_ = new QTableWidget(4, 4, group);
+    markerTable_ = new QTableWidget(4, 3, group);
     markerTable_->setObjectName(QStringLiteral("markerTable"));
-    markerTable_->setHorizontalHeaderLabels({ tr("标记"), tr("频率"), tr("幅度"), tr("Δ 相对M1") });
+    markerTable_->setHorizontalHeaderLabels({ tr("标记"), tr("频率"), tr("幅度") });
     markerTable_->verticalHeader()->setVisible(false);
     markerTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     markerTable_->setSelectionMode(QAbstractItemView::SingleSelection);
     markerTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     markerTable_->setShowGrid(true);
+    markerTable_->setWordWrap(false);
+    markerTable_->setTextElideMode(Qt::ElideNone);
     markerTable_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     markerTable_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     markerTable_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
-    markerTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Fixed);
-    markerTable_->setColumnWidth(0, 62);
-    markerTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
-    markerTable_->setColumnWidth(1, 102);
-    markerTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Fixed);
-    markerTable_->setColumnWidth(2, 72);
-    markerTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    markerTable_->setFixedHeight(156);
+    markerTable_->horizontalHeader()->setStretchLastSection(false);
+    markerTable_->horizontalHeader()->setMinimumSectionSize(0);
+    for (int column = 0; column < 3; ++column) {
+        markerTable_->horizontalHeader()->setSectionResizeMode(
+            column, QHeaderView::Stretch);
+    }
+    markerTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+    markerTable_->setFixedHeight(168);
+    QFont tableFont = markerTable_->font();
+    tableFont.setPointSize(8);
+    markerTable_->setFont(tableFont);
+    markerTable_->horizontalHeader()->setFont(tableFont);
 
     const QStringList markerNames = {
-        QStringLiteral("● M1 [Ref]"),
+        QStringLiteral("● M1"),
         QStringLiteral("● M2"),
         QStringLiteral("● M3"),
         QStringLiteral("● M4")
@@ -2941,14 +3603,10 @@ QWidget* MainWindow::buildMarkerTableGroup()
         auto* itemA = new QTableWidgetItem(QStringLiteral("--"));
         itemA->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
-        auto* itemD = new QTableWidgetItem(row == 0 ? tr("[基准]") : QStringLiteral("--"));
-        itemD->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-
         markerTable_->setItem(row, 0, itemM);
         markerTable_->setItem(row, 1, itemF);
         markerTable_->setItem(row, 2, itemA);
-        markerTable_->setItem(row, 3, itemD);
-        markerTable_->setRowHeight(row, 29);
+        markerTable_->setRowHeight(row, 32);
     }
 
     connect(markerTable_, &QTableWidget::cellClicked, this, [this](int row, int) {
@@ -2959,64 +3617,59 @@ QWidget* MainWindow::buildMarkerTableGroup()
 
     vbox->addWidget(markerTable_);
 
-    // 3. 全标记多路差分卡片看板 (Delta Details Deck - 充分利用下方空闲空间)
-    auto* deltaDeckHeader = new QLabel(tr("差分测量速览看板 (Delta vs M1):"), group);
+    // 3. 全标记差分表 (Delta vs M1) - 固定三行，保证不同数据下形状一致
+    auto* deltaDeckHeader = new QLabel(tr("差分测量 (Delta vs M1):"), group);
     deltaDeckHeader->setStyleSheet(QStringLiteral("font-size: 11px; font-weight: bold; color: #90A4AE; margin-top: 4px;"));
     vbox->addWidget(deltaDeckHeader);
+
+    deltaTable_ = new QTableWidget(3, 3, group);
+    deltaTable_->setObjectName(QStringLiteral("deltaTable"));
+    deltaTable_->setHorizontalHeaderLabels({ tr("标记"), tr("ΔF"), tr("ΔA") });
+    deltaTable_->verticalHeader()->setVisible(false);
+    deltaTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    deltaTable_->setSelectionMode(QAbstractItemView::SingleSelection);
+    deltaTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    deltaTable_->setWordWrap(false);
+    deltaTable_->setTextElideMode(Qt::ElideNone);
+    deltaTable_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    deltaTable_->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    deltaTable_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    deltaTable_->horizontalHeader()->setStretchLastSection(false);
+    deltaTable_->horizontalHeader()->setMinimumSectionSize(0);
+    for (int column = 0; column < 3; ++column) {
+        deltaTable_->horizontalHeader()->setSectionResizeMode(
+            column, QHeaderView::Stretch);
+    }
+    deltaTable_->horizontalHeader()->setDefaultAlignment(Qt::AlignCenter);
+    deltaTable_->setFixedHeight(122);
+    deltaTable_->setFont(tableFont);
+    deltaTable_->horizontalHeader()->setFont(tableFont);
 
     const QColor deltaColors[] = {
         QColor(0, 229, 255),  // M2
         QColor(255, 64, 129), // M3
         QColor(0, 230, 118)   // M4
     };
-
-    for (std::size_t i = 0; i < 3; ++i) {
-        auto* card = new QFrame(group);
-        card->setObjectName(QStringLiteral("deltaCard_%1").arg(i + 2));
-        card->setCursor(Qt::PointingHandCursor);
-        card->setToolTip(tr("点击直接切换活动标记至 M%1").arg(i + 2));
-        card->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        card->setStyleSheet(QStringLiteral(
-            "QFrame {"
-            "  background-color: #0A141E;"
-            "  border: 1px solid #1E3347;"
-            "  border-radius: 5px;"
-            "  padding: 4px 8px;"
-            "}"
-            "QFrame:hover {"
-            "  background-color: #0F1E2C;"
-            "  border: 1px solid %1;"
-            "}"
-        ).arg(deltaColors[i].name()));
-
-        auto* cLayout = new QVBoxLayout(card);
-        cLayout->setContentsMargins(6, 4, 6, 4);
-        cLayout->setSpacing(2);
-
-        auto* tLabel = new QLabel(QStringLiteral("○ M%1 - M1 (待启用)").arg(i + 2), card);
-        tLabel->setFont(QFont(QStringLiteral("Consolas, Courier New, monospace"), 9, QFont::Bold));
-        tLabel->setStyleSheet(QStringLiteral("color: %1;").arg(deltaColors[i].name()));
-        tLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-
-        auto* vLabel = new QLabel(tr("启用 M%1 后自动测量差分").arg(i + 2), card);
-        vLabel->setFont(QFont(QStringLiteral("Consolas, Courier New, monospace"), 9));
-        vLabel->setStyleSheet(QStringLiteral("color: #78909C;"));
-        vLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-        vLabel->setWordWrap(true);
-
-        cLayout->addWidget(tLabel);
-        cLayout->addWidget(vLabel);
-
-        card->installEventFilter(this);
-        tLabel->installEventFilter(this);
-        vLabel->installEventFilter(this);
-
-        deltaCards_[i] = card;
-        deltaCardTitleLabels_[i] = tLabel;
-        deltaCardValueLabels_[i] = vLabel;
-
-        vbox->addWidget(card);
+    for (int row = 0; row < 3; ++row) {
+        auto* itemM = new QTableWidgetItem(QStringLiteral("○ M%1").arg(row + 2));
+        itemM->setForeground(deltaColors[row]);
+        itemM->setTextAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        auto* itemF = new QTableWidgetItem(QStringLiteral("--"));
+        itemF->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        auto* itemA = new QTableWidgetItem(QStringLiteral("--"));
+        itemA->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        deltaTable_->setItem(row, 0, itemM);
+        deltaTable_->setItem(row, 1, itemF);
+        deltaTable_->setItem(row, 2, itemA);
+        deltaTable_->setRowHeight(row, 30);
     }
+    deltaTable_->setToolTip(tr("点击行切换活动标记；M1 为差分基准"));
+    connect(deltaTable_, &QTableWidget::cellClicked, this, [this](int row, int) {
+        if (row >= 0 && row < 3 && activeMarkerCombo_) {
+            activeMarkerCombo_->setCurrentIndex(row + 1);
+        }
+    });
+    vbox->addWidget(deltaTable_);
 
     return group;
 }
@@ -3164,6 +3817,8 @@ void MainWindow::connectUi()
         updateHardwareUiState();
         applyNonFrequencySourceConfiguration();
     });
+    connect(spanPlanCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+            this, &MainWindow::applySpanPlan);
     connect(cicRateSpin_, qOverload<int>(&QSpinBox::valueChanged),
             this, [this](int) {
         if (cicRateSpin_->value() > 1 && cicRateSpin_->value() < 4) {
@@ -3270,6 +3925,12 @@ void MainWindow::loadSettings()
     centerFrequencySpin_->setFrequencyHz(settings.centerFrequencyMHz * 1.0e6);
     spanSpin_->setFrequencyHz(settings.spanMHz * 1.0e6);
     synchronizeStartStopFromCenterSpan();
+    if (cicRateSpin_ && hbLevelSpin_) {
+        const QSignalBlocker cicBlocker(cicRateSpin_);
+        const QSignalBlocker hbBlocker(hbLevelSpin_);
+        cicRateSpin_->setValue(settings.dmaCicRate);
+        hbLevelSpin_->setValue(settings.dmaHbLevel);
+    }
     sourceFrameRateSpin_->setValue(settings.sourceFrameRate);
     noiseFloorSpin_->setValue(settings.noiseFloorDbfs);
     if (simulationControl_) {
@@ -3342,6 +4003,7 @@ void MainWindow::loadSettings()
     waterfallHistorySpin_->setValue(settings.waterfallHistoryDepth);
     applyDisplayViewMode();
     applyWaterfallSettings();
+    syncMenuStates();
 }
 
 void MainWindow::saveSettings() const
@@ -3355,6 +4017,10 @@ void MainWindow::saveSettings() const
     settings.centerFrequencyMHz = centerFrequencySpin_->valueMHz();
     settings.spanMHz = spanSpin_->valueMHz();
     settings.binCount = fftSizeCombo_->currentData().toInt();
+    if (cicRateSpin_ && hbLevelSpin_) {
+        settings.dmaCicRate = cicRateSpin_->value();
+        settings.dmaHbLevel = hbLevelSpin_->value();
+    }
     settings.sourceFrameRate = sourceFrameRateSpin_->value();
     settings.noiseFloorDbfs = noiseFloorSpin_->value();
     if (simulationControl_) {
@@ -3641,13 +4307,13 @@ void MainWindow::updateButtonStates(const SourceState state)
             startStopButton_->setText(tr("▶  开始 / 连续"));
             startStopButton_->setStyleSheet(QStringLiteral(
                 "QPushButton { "
-                "  font-size: 13px; font-weight: bold; color: #00e676; "
-                "  background-color: #0d2315; border: 1.5px solid #00e676; "
+                "  font-size: 13px; font-weight: bold; color: #00e5b0; "
+                "  background-color: #0b2a26; border: 1.5px solid #00c9a0; "
                 "  border-radius: 3px; padding: 6px 12px; "
                 "} "
-                "QPushButton:hover { background-color: #153822; border-color: #69f0ae; color: #69f0ae; } "
-                "QPushButton:pressed { background-color: #1f4f30; } "
-                "QPushButton:disabled { color: #5a7364; border-color: #2e4737; background-color: #121c15; }"));
+                "QPushButton:hover { background-color: #123b33; border-color: #5cf2d0; color: #5cf2d0; } "
+                "QPushButton:pressed { background-color: #1a5548; } "
+                "QPushButton:disabled { color: #4e6e64; border-color: #245247; background-color: #0e1a17; }"));
         }
     }
 
@@ -3661,7 +4327,7 @@ void MainWindow::updateButtonStates(const SourceState state)
         case SourceState::Starting:
             statusStateChip_->setText(tr("【● 运行中】"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #1b5e20; color: #a5d6a7; border: 1px solid #2e7d32; }"));
+                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #0b3b32; color: #7cf0d0; border: 1px solid #00c9a0; }"));
             break;
         case SourceState::Paused:
             statusStateChip_->setText(tr("【❚❚ 已暂停】"));
@@ -3676,10 +4342,11 @@ void MainWindow::updateButtonStates(const SourceState state)
         default:
             statusStateChip_->setText(tr("【■ 已停止】"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #263238; color: #b0bec5; border: 1px solid #37474f; }"));
+                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #1b2430; color: #94a3b8; border: 1px solid #3b4a5a; }"));
             break;
         }
     }
+    syncMenuStates();
 }
 
 void MainWindow::ensureSimulationTabCreated()
@@ -3761,9 +4428,17 @@ void MainWindow::updateSourceUiState()
     }
     if (sourceFrameRateSpin_) {
         sourceFrameRateSpin_->setEnabled(isSim && (!unthrottledCheck_ || !unthrottledCheck_->isChecked()));
+        sourceFrameRateSpin_->setVisible(isSim);
+    }
+    if (sourceFrameRateLabel_) {
+        sourceFrameRateLabel_->setVisible(isSim);
     }
     if (noiseFloorSpin_) {
         noiseFloorSpin_->setEnabled(isSim);
+        noiseFloorSpin_->setVisible(isSim);
+    }
+    if (noiseFloorLabel_) {
+        noiseFloorLabel_->setVisible(isSim);
     }
     updateHardwareUiState();
 }
@@ -3787,9 +4462,29 @@ void MainWindow::updateHardwareUiState()
     if (hardwareGroup_) {
         hardwareGroup_->setVisible(isDma);
     }
+    if (spanPlanRow_) {
+        spanPlanRow_->setVisible(isDma);
+    }
+    if (spanPlanLabel_) {
+        spanPlanLabel_->setVisible(isDma);
+    }
+    if (spanPlanCombo_) {
+        spanPlanCombo_->setEnabled(isDma);
+    }
+    if (advancedHardwareButton_) {
+        advancedHardwareButton_->setEnabled(isDma);
+        advancedHardwareButton_->setVisible(isDma);
+    }
+    if (advancedHardwareLabel_) {
+        advancedHardwareLabel_->setVisible(isDma);
+    }
 
     if (dmaModeCombo_) {
         dmaModeCombo_->setEnabled(isDma);
+        dmaModeCombo_->setVisible(isDma);
+    }
+    if (dmaModeLabel_) {
+        dmaModeLabel_->setVisible(isDma);
     }
     for (QSpinBox* spin : { cicRateSpin_, cicTruncSpin_, hbLevelSpin_,
                             maxHoldFramesSpin_ }) {
@@ -3862,6 +4557,10 @@ void MainWindow::updateHardwareUiState()
     }
     if (quickSpanWidget_) {
         quickSpanWidget_->setEnabled(!fixedGeometry);
+        quickSpanWidget_->setVisible(!fixedGeometry);
+    }
+    if (quickSpanLabel_) {
+        quickSpanLabel_->setVisible(!fixedGeometry);
     }
 
     // DMA log frames already carry the PL trace. The PS trace processor is
@@ -3897,6 +4596,86 @@ void MainWindow::updateHardwareUiState()
         hardwareSampleRateLabel_->setText(
             tr("%1 MHz（1024 点复数 FFT Span）").arg(rateText));
     }
+
+    updateSpanPlanFromHardware();
+    updateRbwLabel();
+    syncMenuStates();
+}
+
+void MainWindow::applySpanPlan(const int index)
+{
+    if (!spanPlanCombo_ || !cicRateSpin_ || !hbLevelSpin_ || index < 0) {
+        return;
+    }
+    const QPoint plan = spanPlanCombo_->itemData(index).toPoint();
+    if (plan.x() <= 0 || plan.y() < 0) {
+        return;
+    }
+    {
+        const QSignalBlocker cicBlocker(cicRateSpin_);
+        const QSignalBlocker hbBlocker(hbLevelSpin_);
+        cicRateSpin_->setValue(plan.x());
+        hbLevelSpin_->setValue(plan.y());
+    }
+    updateHardwareUiState();
+    applyNonFrequencySourceConfiguration();
+}
+
+void MainWindow::updateSpanPlanFromHardware()
+{
+    if (!spanPlanCombo_ || !cicRateSpin_ || !hbLevelSpin_) {
+        return;
+    }
+    const QPoint current(cicRateSpin_->value(), hbLevelSpin_->value());
+    const QSignalBlocker blocker(spanPlanCombo_);
+    int index = spanPlanCombo_->findData(current);
+    if (index < 0) {
+        spanPlanCombo_->addItem(tr("自定义（当前工程配置）"), current);
+        index = spanPlanCombo_->count() - 1;
+    }
+    spanPlanCombo_->setCurrentIndex(index);
+}
+
+void MainWindow::updateRbwLabel()
+{
+    if (!rbwLabel_) {
+        return;
+    }
+
+    double spanHz = 0.0;
+    int bins = 1024;
+    if (dynamic_cast<DmaSpectrumSource*>(source_.get()) != nullptr) {
+        if (cicRateSpin_ && hbLevelSpin_) {
+            spanHz = plDecimatedSampleRateHz(
+                static_cast<std::uint16_t>(cicRateSpin_->value()),
+                static_cast<std::uint8_t>(hbLevelSpin_->value()));
+        }
+        bins = 1024;
+    } else if (isReplaySource()) {
+        const ConstSpectrumFramePtr frame = plot_ ? plot_->frame()
+                                                  : ConstSpectrumFramePtr {};
+        if (frame) {
+            spanHz = frame->metadata.spanHz;
+            bins = static_cast<int>(frame->metadata.binCount);
+        } else if (spanSpin_) {
+            spanHz = spanSpin_->frequencyHz();
+        }
+    } else {
+        if (spanSpin_) {
+            spanHz = spanSpin_->frequencyHz();
+        }
+        if (fftSizeCombo_) {
+            bins = fftSizeCombo_->currentData().toInt();
+        }
+    }
+
+    if (spanHz <= 0.0 || bins <= 0) {
+        rbwLabel_->setText(QStringLiteral("--"));
+        return;
+    }
+    const double rbwHz = spanHz / static_cast<double>(bins)
+        * windowEnbwFactor(4);
+    rbwLabel_->setText(tr("≈ %1").arg(formatFrequency(rbwHz)));
 }
 
 void MainWindow::handleSourceKindChanged(int index)
@@ -3925,6 +4704,7 @@ void MainWindow::handleSourceKindChanged(int index)
             const QSignalBlocker blocker(sourceKindCombo_);
             sourceKindCombo_->setCurrentIndex(
                 sourceKindCombo_->findData(static_cast<int>(currentKind)));
+            syncMenuStates();
             return;
         }
         replayPath_ = chosen;
@@ -3937,6 +4717,7 @@ void MainWindow::handleSourceKindChanged(int index)
         QMessageBox::warning(this, tr("切换数据源失败"), creationResult.errorMessage);
         const QSignalBlocker blocker(sourceKindCombo_);
         sourceKindCombo_->setCurrentIndex(sourceKindCombo_->findData(static_cast<int>(currentKind)));
+        syncMenuStates();
         return;
     }
 

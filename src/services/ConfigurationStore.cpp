@@ -109,6 +109,8 @@ bool AppSettings::isValid() const noexcept
         && centerFrequencyMHz >= 0.0 && centerFrequencyMHz <= 20000.0
         && std::isfinite(spanMHz) && spanMHz >= 0.001 && spanMHz <= 10000.0
         && isSupportedBinCount(binCount)
+        && (dmaCicRate == 1 || (dmaCicRate >= 4 && dmaCicRate <= 8192))
+        && dmaHbLevel >= 0 && dmaHbLevel <= 6
         && std::isfinite(sourceFrameRate)
         && sourceFrameRate >= 1.0 && sourceFrameRate <= 1000.0
         && std::isfinite(noiseFloorDbfs)
@@ -196,6 +198,10 @@ SettingsLoadResult ConfigurationStore::load(QSettings& storage)
                       defaults.spanMHz, candidate.spanMHz)
         && readInt(storage, QStringLiteral("binCount"),
                    defaults.binCount, candidate.binCount)
+        && readInt(storage, QStringLiteral("dmaCicRate"),
+                   defaults.dmaCicRate, candidate.dmaCicRate)
+        && readInt(storage, QStringLiteral("dmaHbLevel"),
+                   defaults.dmaHbLevel, candidate.dmaHbLevel)
         && readDouble(storage, QStringLiteral("sourceFrameRate"),
                       defaults.sourceFrameRate, candidate.sourceFrameRate)
         && readBool(storage, QStringLiteral("unthrottled"),
@@ -306,6 +312,8 @@ SettingsSaveResult ConfigurationStore::save(QSettings& storage,
     storage.setValue(QStringLiteral("centerFrequencyMHz"), settings.centerFrequencyMHz);
     storage.setValue(QStringLiteral("spanMHz"), settings.spanMHz);
     storage.setValue(QStringLiteral("binCount"), settings.binCount);
+    storage.setValue(QStringLiteral("dmaCicRate"), settings.dmaCicRate);
+    storage.setValue(QStringLiteral("dmaHbLevel"), settings.dmaHbLevel);
     storage.setValue(QStringLiteral("sourceFrameRate"), settings.sourceFrameRate);
     storage.setValue(QStringLiteral("unthrottled"), settings.unthrottled);
     storage.setValue(QStringLiteral("noiseFloorDbfs"), settings.noiseFloorDbfs);

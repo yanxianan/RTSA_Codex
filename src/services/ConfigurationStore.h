@@ -14,6 +14,8 @@ struct AppSettings {
     double centerFrequencyMHz = 1000.0;
     double spanMHz = 200.0;
     int binCount = 16384;
+    int dmaCicRate = 8;
+    int dmaHbLevel = 2;
     double sourceFrameRate = 200.0;
     bool unthrottled = false;
     double noiseFloorDbfs = -110.0;

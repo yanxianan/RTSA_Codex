@@ -1,3 +1,4 @@
+#include "core/NcoFrequency.h"
 #include "plot/SpectrumPlotWidget.h"
 #include "plot/WaterfallPlotWidget.h"
 #include "sources/DmaSpectrumSource.h"
@@ -6,18 +7,23 @@
 #include "ui/FrequencySpinBox.h"
 #include "ui/MainWindow.h"
 
+#include <QAction>
+#include <QApplication>
 #include <QDoubleSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QElapsedTimer>
 #include <QFormLayout>
+#include <QFontMetrics>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QPoint>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
+#include <QTabWidget>
 #include <QWidget>
 #include <QtTest>
 
@@ -73,6 +79,7 @@ private slots:
     void simulatorControlsUpdateInjectedSource();
     void nonSimulationSourceHidesSimulatorControls();
     void dmaHardwareControlsConfigureSource();
+    void dmaSpanPlanDrivesHardwareAndRbw();
     void dmaParameterEditsApplyWithoutManualCommit();
     void initialScenarioPopulatesControlsAndSource();
     void invalidSweepOffsetsAreCorrected();
@@ -83,6 +90,7 @@ private slots:
     void unfocusedInputsIgnoreMouseWheelToPreventAccidentalChanges();
     void frequencySpinBoxSeparatesValueAndUnitWithAutoScaling();
     void frequencySpinBoxStepsDownFromKhzToHzBelowOneKilohertz();
+    void instrumentMenusExposeExistingWorkflows();
     void displayMenuProvidesThemesTraceColorsLineWidthAndGrid();
     void displayAppearanceCustomizationsApplyToSpectrumPlot();
     void enablingM2WithoutM1DoesNotHang();
@@ -453,8 +461,22 @@ void MainWindowTests::dmaHardwareControlsConfigureSource()
     QVERIFY(adc0Index >= 0);
     mode->setCurrentIndex(adc0Index);
     QVERIFY(!ddsFrequency->isEnabled());
-    QCOMPARE(center->frequencyHz(), 1.7e9);
-    QVERIFY(!center->isEnabled());
+    // RFADC mode now drives the RFDC NCO directly, so the centre frequency
+    // stays user-editable and is clamped to the first Nyquist zone instead
+    // of being locked to the IP's 1.7 GHz default.
+    QCOMPARE(center->frequencyHz(), 1.0e9);
+    QVERIFY(center->isEnabled());
+
+    // The UI must program the same 48-bit NCO word that the core conversion
+    // produces; otherwise the frame-header centre and the actual RF band
+    // would disagree.
+    center->setFrequencyHz(1.6e9);
+    QVERIFY(QMetaObject::invokeMethod(&window, "applySourceConfiguration"));
+    std::uint64_t expectedNcoWord = 0U;
+    QVERIFY(ncoFrequencyWord(1.6e9, expectedNcoWord));
+    QCOMPARE(sourceObserver->configuration().ncoFrequencyWord, expectedNcoWord);
+    center->setFrequencyHz(1.0e9);
+
     cicRate->setValue(4);
     cicRate->setValue(2);
     QCOMPARE(cicRate->value(), 4);
@@ -494,6 +516,42 @@ void MainWindowTests::dmaHardwareControlsConfigureSource()
     mode->setCurrentIndex(ddsIndex);
     QCOMPARE(center->frequencyHz(), 1.0e9);
     QVERIFY(center->isEnabled());
+}
+
+void MainWindowTests::dmaSpanPlanDrivesHardwareAndRbw()
+{
+    auto source = std::make_unique<DmaSpectrumSource>();
+    auto* sourceObserver = source.get();
+    MainWindow window(std::move(source), nullptr, false);
+
+    auto* spanPlan = window.findChild<QComboBox*>(QStringLiteral("spanPlan"));
+    auto* rbw = window.findChild<QLabel*>(QStringLiteral("rbwLabel"));
+    QVERIFY(spanPlan && rbw);
+    QVERIFY(spanPlan->isEnabled());
+
+    const int narrow = spanPlan->findData(QPoint(4, 0));
+    QVERIFY(narrow >= 0);
+    spanPlan->setCurrentIndex(narrow);
+    QCOMPARE(sourceObserver->configuration().cicRate, std::uint16_t(4U));
+    QCOMPARE(sourceObserver->configuration().hbLevel, std::uint8_t(0U));
+    QCOMPARE(sourceObserver->configuration().hardwareSpanHz,
+             std::uint64_t(78'125'000ULL));
+    QVERIFY(rbw->text().contains(QStringLiteral("kHz")));
+
+    const int wide = spanPlan->findData(QPoint(1, 0));
+    QVERIFY(wide >= 0);
+    spanPlan->setCurrentIndex(wide);
+    QCOMPARE(sourceObserver->configuration().cicRate, std::uint16_t(1U));
+    QCOMPARE(sourceObserver->configuration().hbLevel, std::uint8_t(0U));
+    QCOMPARE(sourceObserver->configuration().hardwareSpanHz,
+             std::uint64_t(312'500'000ULL));
+
+    const int standard = spanPlan->findData(QPoint(8, 2));
+    QVERIFY(standard >= 0);
+    spanPlan->setCurrentIndex(standard);
+    QCOMPARE(sourceObserver->configuration().hardwareSpanHz,
+             std::uint64_t(9'765'625ULL));
+    QVERIFY(rbw->text().contains(QStringLiteral("kHz")));
 }
 
 void MainWindowTests::dmaParameterEditsApplyWithoutManualCommit()
@@ -603,20 +661,32 @@ void MainWindowTests::invalidSweepOffsetsAreCorrected()
 void MainWindowTests::markerControlsSupportFourMarkersAndDelta()
 {
     MainWindow window(std::make_unique<SimulatedSpectrumSource>(), nullptr, false);
+    window.resize(1440, 860);
+    window.show();
+    auto* tabs = window.findChild<QTabWidget*>(QStringLiteral("mainTabWidget"));
     auto* plot = window.findChild<SpectrumPlotWidget*>(QStringLiteral("spectrumPlot"));
     auto* active = window.findChild<QComboBox*>(QStringLiteral("activeMarker"));
     auto* threshold = window.findChild<QDoubleSpinBox*>(QStringLiteral("peakThreshold"));
     auto* markerEnabled = window.findChild<QCheckBox*>(QStringLiteral("markerEnabled"));
     auto* markerFreq = window.findChild<FrequencySpinBox*>(QStringLiteral("markerFrequencyMHz"));
     auto* markerTable = window.findChild<QTableWidget*>(QStringLiteral("markerTable"));
+    auto* deltaTable = window.findChild<QTableWidget*>(QStringLiteral("deltaTable"));
     auto* markerLabel = window.findChild<QLabel*>(QStringLiteral("markerLabel"));
     auto* deltaLabel = window.findChild<QLabel*>(QStringLiteral("activeMarkerDeltaLabel"));
     auto* mToCf = window.findChild<QPushButton*>(QStringLiteral("markerToCenterButton"));
     auto* center = window.findChild<FrequencySpinBox*>(QStringLiteral("centerFrequencyMHz"));
 
-    QVERIFY(plot && active && threshold && markerEnabled && markerFreq && markerTable && markerLabel && deltaLabel && mToCf && center);
+    QVERIFY(plot && tabs && active && threshold && markerEnabled && markerFreq
+            && markerTable && deltaTable && markerLabel && deltaLabel && mToCf
+            && center);
+    tabs->setCurrentIndex(3);
+    QTest::qWait(100);
+    QCoreApplication::processEvents();
     QCOMPARE(active->count(), 4);
     QCOMPARE(markerTable->rowCount(), 4);
+    QCOMPARE(markerTable->columnCount(), 3);
+    QCOMPARE(deltaTable->rowCount(), 3);
+    QCOMPARE(deltaTable->columnCount(), 3);
 
     window.singleAcquisition();
     QTRY_VERIFY_WITH_TIMEOUT(plot->frame() != nullptr, 1000);
@@ -637,7 +707,45 @@ void MainWindowTests::markerControlsSupportFourMarkersAndDelta()
     // Delta measurement is automatically valid without any checkbox
     QVERIFY(plot->deltaMarkerMeasurement().valid);
     QVERIFY(deltaLabel->text().contains(QStringLiteral("Δ(M2 - M1)")));
-    QVERIFY(markerTable->item(1, 3)->text().contains(QStringLiteral("ΔF:")));
+    QVERIFY(!deltaLabel->wordWrap());
+    for (const QString& line : deltaLabel->text().split(QLatin1Char('\n'))) {
+        if (line.contains(QStringLiteral("ΔA"))) {
+            QVERIFY(line.contains(QStringLiteral("dB")));
+        }
+    }
+    QVERIFY(markerTable->item(1, 1)->text().contains(QStringLiteral("MHz"))
+            || markerTable->item(1, 1)->text().contains(QStringLiteral("GHz")));
+    QVERIFY(markerTable->item(1, 2)->text().contains(QStringLiteral("dBFS")));
+    QVERIFY(deltaTable->item(0, 1)->text() != QStringLiteral("--"));
+    QVERIFY(markerTable->item(1, 1)->text().size() <= 12);
+    QVERIFY(deltaTable->item(0, 1)->text().size() <= 12);
+    QCoreApplication::processEvents();
+    for (int column = 1; column < 3; ++column) {
+        QVERIFY(std::abs(markerTable->columnWidth(0)
+                         - markerTable->columnWidth(column)) <= 1);
+        QVERIFY(std::abs(deltaTable->columnWidth(0)
+                         - deltaTable->columnWidth(column)) <= 1);
+    }
+    const QFontMetrics markerMetrics(markerTable->font());
+    const QFontMetrics deltaMetrics(deltaTable->font());
+    for (int row = 0; row < markerTable->rowCount(); ++row) {
+        for (int column = 0; column < markerTable->columnCount(); ++column) {
+            const auto* item = markerTable->item(row, column);
+            QVERIFY(item);
+            QVERIFY2(markerMetrics.horizontalAdvance(item->text()) + 8
+                         <= markerTable->columnWidth(column),
+                     qPrintable(item->text()));
+        }
+    }
+    for (int row = 0; row < deltaTable->rowCount(); ++row) {
+        for (int column = 0; column < deltaTable->columnCount(); ++column) {
+            const auto* item = deltaTable->item(row, column);
+            QVERIFY(item);
+            QVERIFY2(deltaMetrics.horizontalAdvance(item->text()) + 8
+                         <= deltaTable->columnWidth(column),
+                     qPrintable(item->text()));
+        }
+    }
 
     // Test Marker -> Center Frequency (M->CF)
     const double m2Freq = plot->markerMeasurement(1).frequencyHz;
@@ -878,6 +986,81 @@ void MainWindowTests::frequencySpinBoxStepsDownFromKhzToHzBelowOneKilohertz()
     QCOMPARE(spin.unit(), FrequencySpinBox::Unit::MHz);
     QCOMPARE(spin.unitComboBox()->currentText(), QStringLiteral("MHz"));
     QCOMPARE(spin.value(), 999.0);
+}
+
+void MainWindowTests::instrumentMenusExposeExistingWorkflows()
+{
+    MainWindow window(std::make_unique<SimulatedSpectrumSource>(), nullptr, false);
+    auto* bar = window.menuBar();
+    QVERIFY(bar);
+
+    const auto findMenu = [bar](const QString& title) -> QMenu* {
+        for (QAction* action : bar->actions()) {
+            if (action->text().contains(title)) {
+                return action->menu();
+            }
+        }
+        return nullptr;
+    };
+    for (const QString& title : { QStringLiteral("文件"),
+                                  QStringLiteral("采集"),
+                                  QStringLiteral("设置"),
+                                  QStringLiteral("轨迹"),
+                                  QStringLiteral("标记"),
+                                  QStringLiteral("显示"),
+                                  QStringLiteral("工具"),
+                                  QStringLiteral("帮助") }) {
+        QVERIFY2(findMenu(title) != nullptr, qPrintable(title));
+    }
+
+    auto* acquisitionToggle = window.findChild<QAction*>(
+        QStringLiteral("actionAcquisitionToggle"));
+    auto* pauseResume = window.findChild<QAction*>(
+        QStringLiteral("actionAcquisitionPause"));
+    auto* singleAcquisition = window.findChild<QAction*>(
+        QStringLiteral("actionAcquisitionSingle"));
+    auto* autoRange = window.findChild<QAction*>(QStringLiteral("actionAutoRange"));
+    auto* resetRange = window.findChild<QAction*>(
+        QStringLiteral("actionResetFrequencyRange"));
+    auto* peakSearch = window.findChild<QAction*>(QStringLiteral("actionPeakSearch"));
+    auto* hardwareDialog = window.findChild<QAction*>(
+        QStringLiteral("actionHardwareDialog"));
+    QVERIFY(acquisitionToggle && pauseResume && singleAcquisition && autoRange
+            && resetRange && peakSearch && hardwareDialog);
+    QCOMPARE(acquisitionToggle->shortcut(), QKeySequence(Qt::Key_Space));
+    QCOMPARE(pauseResume->shortcut(), QKeySequence(Qt::Key_F8));
+    QCOMPARE(singleAcquisition->shortcut(), QKeySequence(Qt::Key_F7));
+    QCOMPARE(autoRange->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_R));
+    QCOMPARE(resetRange->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_0));
+    QCOMPARE(peakSearch->shortcut(), QKeySequence(Qt::Key_M));
+    QVERIFY(!hardwareDialog->isEnabled());
+
+    auto* sourceMenu = window.findChild<QMenu*>(QStringLiteral("menuSourceKind"));
+    auto* bandwidthMenu = window.findChild<QMenu*>(
+        QStringLiteral("menuAnalysisBandwidth"));
+    QVERIFY(sourceMenu && bandwidthMenu);
+    QCOMPARE(sourceMenu->actions().size(), 3);
+    QCOMPARE(bandwidthMenu->actions().size(), 16);
+    QVERIFY(!bandwidthMenu->menuAction()->isEnabled());
+
+    auto* traceCombo = window.findChild<QComboBox*>(QStringLiteral("traceMode"));
+    auto* maxHoldAction = window.findChild<QAction*>(QStringLiteral("actionTraceMode2"));
+    QVERIFY(traceCombo && maxHoldAction);
+    maxHoldAction->trigger();
+    QCOMPARE(traceCombo->currentData().toInt(), 2);
+    QVERIFY(maxHoldAction->isChecked());
+    traceCombo->setCurrentIndex(traceCombo->findData(0));
+    QCoreApplication::processEvents();
+    QVERIFY(window.findChild<QAction*>(QStringLiteral("actionTraceMode0"))->isChecked());
+
+    auto* activeMarkerCombo = window.findChild<QComboBox*>(
+        QStringLiteral("activeMarker"));
+    auto* markerM2Action = window.findChild<QAction*>(
+        QStringLiteral("actionActiveMarkerM2"));
+    QVERIFY(activeMarkerCombo && markerM2Action);
+    markerM2Action->trigger();
+    QCOMPARE(activeMarkerCombo->currentIndex(), 1);
+    QVERIFY(markerM2Action->isChecked());
 }
 
 void MainWindowTests::displayMenuProvidesThemesTraceColorsLineWidthAndGrid()

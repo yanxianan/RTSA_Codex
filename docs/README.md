@@ -1,6 +1,6 @@
 # RTSA 文档中心
 
-更新日期：2026-11-06
+更新日期：2026-11-19
 
 文档按用途分为三类。**当前代码和寄存器实现是最终事实来源**；文档与代码冲突时，先以代码为准并回头修正文档。
 
@@ -11,9 +11,9 @@
 - 控制面：PS staging + `0x120 COMMIT`，PL 帧边界锁存；DMA 运行中不停止、不重启。
 - 状态：`0x130 CONFIG_BUSY`、`0x134 ACTIVE_EPOCH`。
 - DMA：128 × 132 KiB 槽位，`frame_size` 可配置，支持 `RTSA_IOC_SET_FRAME_SIZE` / `RTSA_IOC_GET_STATS`。
-- 新 bitstream：`DMA_2026_1012/DMA_TOP_20261106a.bit`；XSA 同名 `.xsa`。
-- 时序：`WNS=+0.287 ns`，`WHS=+0.010 ns`。
-- 板端：尚未连接验证。
+- 新 bitstream：`DMA_2026_1012/DMA_TOP_20261119.bit`；XSA 同名 `.xsa`。
+- 时序：`WNS=+0.291 ns`，`WHS=+0.010 ns`，所有用户约束满足。
+- 板端：DMA 数据通路和 linuxfb UI 已于 2026-11-18 实测；可调 NCO 新 bit 待上板验证。
 
 ## 1. 设计方案
 
@@ -25,6 +25,7 @@
 - [幅度语义与标定规范](design/幅度语义与标定规范.md)
 - [DMA 数据源接口与 PL/PS 协议](design/DMA数据源接口与PL_PS协议确认清单.md)
 - [ZU47DR PL/AXI DMA 接入差距与实施方案](design/ZU47DR_PL_AXIDMA频谱数据接入差距分析与后续实施方案.md)
+- [界面商用化改造阶段一](design/2026-11-19_界面商用化改造阶段一.md)
 
 设计文档中的“未来/待实现”章节可能包含规划内容，不应直接当作已实现功能。
 
