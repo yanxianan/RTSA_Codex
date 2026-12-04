@@ -2743,13 +2743,13 @@ void MainWindow::buildStatusBar()
     statusStateChip_ = new QLabel(this);
     statusStateChip_->setObjectName(QStringLiteral("statusStateChip"));
     statusStateChip_->setStyleSheet(
-        QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #1b2430; color: #94a3b8; border: 1px solid #3b4a5a; }"));
-    statusStateChip_->setText(tr("【■ 已停止】"));
+        QStringLiteral("QLabel { font-weight: 600; font-size: 11px; padding: 2px 10px; border-radius: 9px; background: #1a2432; color: #94a3b8; border: 1px solid #334559; }"));
+    statusStateChip_->setText(tr("■  已停止"));
     bar->addWidget(statusStateChip_);
 
     statusMetricsLabel_ = new QLabel(this);
     statusMetricsLabel_->setObjectName(QStringLiteral("statusMetrics"));
-    statusMetricsLabel_->setStyleSheet(QStringLiteral("QLabel { color: #90a4ae; font-family: monospace; font-size: 11px; }"));
+    statusMetricsLabel_->setStyleSheet(QStringLiteral("QLabel { color: #8da2b8; font-family: 'Cascadia Mono', Consolas, monospace; font-size: 11px; padding-right: 4px; }"));
     bar->addPermanentWidget(statusMetricsLabel_);
 }
 
@@ -2815,26 +2815,26 @@ QWidget* MainWindow::buildControlPanel()
     startStopButton_->setMinimumHeight(38);
     startStopButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 13px; font-weight: bold; color: #00e5b0; "
-        "  background-color: #0b2a26; border: 1.5px solid #00c9a0; "
-        "  border-radius: 3px; padding: 6px 12px; "
+        "  font-size: 13px; font-weight: 700; color: #5ef2cc; "
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0f3a34, stop:1 #092420); "
+        "  border: 1.5px solid #00c9a0; border-radius: 5px; padding: 6px 12px; "
         "} "
-        "QPushButton:hover { background-color: #123b33; border-color: #5cf2d0; color: #5cf2d0; } "
-        "QPushButton:pressed { background-color: #1a5548; } "
-        "QPushButton:disabled { color: #4e6e64; border-color: #245247; background-color: #0e1a17; }"));
+        "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #144d44, stop:1 #0d322c); border-color: #5ef2cc; color: #b6ffec; } "
+        "QPushButton:pressed { background: #071d1a; } "
+        "QPushButton:disabled { color: #4e6e64; border-color: #245247; background: #0e1a17; }"));
 
     singleButton_ = new QPushButton(tr("○  单次"), acqBox);
     singleButton_->setObjectName(QStringLiteral("singleButton"));
     singleButton_->setMinimumHeight(38);
     singleButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 12px; font-weight: bold; color: #cbd5e1; "
-        "  background-color: #1b2430; border: 1.5px solid #3b4a5a; "
-        "  border-radius: 3px; padding: 6px 12px; "
+        "  font-size: 12px; font-weight: 600; color: #dbe5f0; "
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #233041, stop:1 #18222f); "
+        "  border: 1.5px solid #354960; border-radius: 5px; padding: 6px 12px; "
         "} "
-        "QPushButton:hover { background-color: #243241; border-color: #22d3ee; color: #e6f7ff; } "
-        "QPushButton:pressed { background-color: #111827; } "
-        "QPushButton:disabled { color: #64748b; border-color: #263241; background-color: #151c25; }"));
+        "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #2b3b50, stop:1 #1e2b3b); border-color: #22d3ee; color: #f0f9ff; } "
+        "QPushButton:pressed { background: #111827; } "
+        "QPushButton:disabled { color: #64748b; border-color: #263241; background: #151c25; }"));
 
     acqLayout->addWidget(startStopButton_, 0, 0);
     acqLayout->addWidget(singleButton_, 0, 1);
@@ -3320,12 +3320,12 @@ QWidget* MainWindow::buildDisplayGroup()
     autoTuneButton_->setMinimumHeight(34);
     autoTuneButton_->setStyleSheet(QStringLiteral(
         "QPushButton { "
-        "  font-size: 12px; font-weight: bold; color: #22d3ee; "
-        "  background-color: #0b2533; border: 1.5px solid #22d3ee; "
-        "  border-radius: 3px; padding: 5px 10px; "
+        "  font-size: 12px; font-weight: 700; color: #38bdf8; "
+        "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #11354a, stop:1 #0b2231); "
+        "  border: 1.5px solid #22d3ee; border-radius: 5px; padding: 5px 10px; "
         "} "
-        "QPushButton:hover { background-color: #12384d; border-color: #67e8f9; color: #67e8f9; } "
-        "QPushButton:pressed { background-color: #1a4d69; }"));
+        "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #164763, stop:1 #0f2f43); border-color: #67e8f9; color: #e0f2fe; } "
+        "QPushButton:pressed { background: #091c28; }"));
 
     fullScreenButton_ = new QPushButton(tr("⛶ 进入全屏 (F11)"), group);
     fullScreenButton_->setObjectName(QStringLiteral("fullScreenButton"));
@@ -4531,24 +4531,24 @@ void MainWindow::updateButtonStates(const SourceState state)
             startStopButton_->setText(tr("■  停止"));
             startStopButton_->setStyleSheet(QStringLiteral(
                 "QPushButton { "
-                "  font-size: 13px; font-weight: bold; color: #ff5252; "
-                "  background-color: #2d1515; border: 1.5px solid #ff5252; "
-                "  border-radius: 3px; padding: 6px 12px; "
+                "  font-size: 13px; font-weight: 700; color: #ff6b6b; "
+                "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #3f181a, stop:1 #281012); "
+                "  border: 1.5px solid #ef4444; border-radius: 5px; padding: 6px 12px; "
                 "} "
-                "QPushButton:hover { background-color: #421d1d; border-color: #ff8a80; color: #ff8a80; } "
-                "QPushButton:pressed { background-color: #572222; } "
-                "QPushButton:disabled { color: #785a5a; border-color: #422828; background-color: #1e1313; }"));
+                "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #521f22, stop:1 #361517); border-color: #f87171; color: #fecaca; } "
+                "QPushButton:pressed { background: #200c0e; } "
+                "QPushButton:disabled { color: #785a5a; border-color: #422828; background: #1e1313; }"));
         } else {
             startStopButton_->setText(tr("▶  开始 / 连续"));
             startStopButton_->setStyleSheet(QStringLiteral(
                 "QPushButton { "
-                "  font-size: 13px; font-weight: bold; color: #00e5b0; "
-                "  background-color: #0b2a26; border: 1.5px solid #00c9a0; "
-                "  border-radius: 3px; padding: 6px 12px; "
+                "  font-size: 13px; font-weight: 700; color: #5ef2cc; "
+                "  background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #0f3a34, stop:1 #092420); "
+                "  border: 1.5px solid #00c9a0; border-radius: 5px; padding: 6px 12px; "
                 "} "
-                "QPushButton:hover { background-color: #123b33; border-color: #5cf2d0; color: #5cf2d0; } "
-                "QPushButton:pressed { background-color: #1a5548; } "
-                "QPushButton:disabled { color: #4e6e64; border-color: #245247; background-color: #0e1a17; }"));
+                "QPushButton:hover { background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #144d44, stop:1 #0d322c); border-color: #5ef2cc; color: #b6ffec; } "
+                "QPushButton:pressed { background: #071d1a; } "
+                "QPushButton:disabled { color: #4e6e64; border-color: #245247; background: #0e1a17; }"));
         }
     }
 
@@ -4560,24 +4560,24 @@ void MainWindow::updateButtonStates(const SourceState state)
         switch (state) {
         case SourceState::Running:
         case SourceState::Starting:
-            statusStateChip_->setText(tr("【● 运行中】"));
+            statusStateChip_->setText(tr("●  运行中"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #0b3b32; color: #7cf0d0; border: 1px solid #00c9a0; }"));
+                QStringLiteral("QLabel { font-weight: 600; font-size: 11px; padding: 2px 10px; border-radius: 9px; background: #063d34; color: #6ef5d0; border: 1px solid #00c9a0; }"));
             break;
         case SourceState::Paused:
-            statusStateChip_->setText(tr("【❚❚ 已暂停】"));
+            statusStateChip_->setText(tr("❚❚  已暂停"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #e65100; color: #ffe0b2; border: 1px solid #ef6c00; }"));
+                QStringLiteral("QLabel { font-weight: 600; font-size: 11px; padding: 2px 10px; border-radius: 9px; background: #4a2608; color: #fcd34d; border: 1px solid #f59e0b; }"));
             break;
         case SourceState::Error:
-            statusStateChip_->setText(tr("【⚠ 异常】"));
+            statusStateChip_->setText(tr("⚠  异常"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #b71c1c; color: #ffcdd2; border: 1px solid #c62828; }"));
+                QStringLiteral("QLabel { font-weight: 600; font-size: 11px; padding: 2px 10px; border-radius: 9px; background: #4c1116; color: #fca5a5; border: 1px solid #ef4444; }"));
             break;
         default:
-            statusStateChip_->setText(tr("【■ 已停止】"));
+            statusStateChip_->setText(tr("■  已停止"));
             statusStateChip_->setStyleSheet(
-                QStringLiteral("QLabel { font-weight: bold; padding: 2px 8px; border-radius: 3px; background: #1b2430; color: #94a3b8; border: 1px solid #3b4a5a; }"));
+                QStringLiteral("QLabel { font-weight: 600; font-size: 11px; padding: 2px 10px; border-radius: 9px; background: #1a2432; color: #94a3b8; border: 1px solid #334559; }"));
             break;
         }
     }

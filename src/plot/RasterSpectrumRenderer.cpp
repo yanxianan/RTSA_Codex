@@ -84,6 +84,8 @@ void RasterSpectrumRenderer::setFrame(ConstSpectrumFramePtr frame)
     const bool axesChanged = !frame_ || !frame
         || frame_->metadata.centerFrequencyHz != frame->metadata.centerFrequencyHz
         || frame_->metadata.spanHz != frame->metadata.spanHz
+        || frame_->metadata.rbwHz != frame->metadata.rbwHz
+        || frame_->metadata.binCount != frame->metadata.binCount
         || frame_->metadata.unit != frame->metadata.unit
         || frame_->metadata.calibrated != frame->metadata.calibrated;
     frame_ = std::move(frame);
@@ -348,30 +350,42 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
     QColor windowColor;
     QColor plotColor;
     QColor gridColor;
+    QColor majorGridColor;
     QColor borderColor;
     QColor textColor;
+    QColor accentTextColor;
+    QColor hudBgColor;
 
     switch (themeIndex_) {
     case 1: // 明亮浅色 (High Contrast Light)
         windowColor = QColor(232, 236, 240);
         plotColor = QColor(250, 252, 253);
-        gridColor = QColor(195, 203, 210);
-        borderColor = QColor(95, 105, 115);
+        gridColor = QColor(206, 214, 222);
+        majorGridColor = QColor(168, 179, 190);
+        borderColor = QColor(102, 114, 126);
         textColor = QColor(35, 42, 48);
+        accentTextColor = QColor(8, 118, 148);
+        hudBgColor = QColor(220, 227, 235);
         break;
     case 2: // 深海科技 (Deep Navy)
-        windowColor = QColor(13, 31, 48);
-        plotColor = QColor(7, 19, 30);
-        gridColor = QColor(26, 59, 92);
-        borderColor = QColor(0, 229, 255);
-        textColor = QColor(128, 216, 255);
+        windowColor = QColor(11, 25, 40);
+        plotColor = QColor(6, 15, 25);
+        gridColor = QColor(23, 52, 82);
+        majorGridColor = QColor(36, 78, 118);
+        borderColor = QColor(0, 184, 212);
+        textColor = QColor(148, 216, 250);
+        accentTextColor = QColor(34, 211, 238);
+        hudBgColor = QColor(14, 33, 52);
         break;
     case 3: // 复古纯黑 (Pitch Black / OLED)
-        windowColor = QColor(10, 10, 10);
+        windowColor = QColor(8, 10, 12);
         plotColor = QColor(0, 0, 0);
-        gridColor = QColor(38, 38, 38);
-        borderColor = QColor(64, 64, 64);
+        gridColor = QColor(32, 36, 40);
+        majorGridColor = QColor(54, 60, 66);
+        borderColor = QColor(72, 80, 88);
         textColor = QColor(0, 230, 118);
+        accentTextColor = QColor(105, 240, 174);
+        hudBgColor = QColor(16, 18, 20);
         break;
     case 4: // 自定义背景颜色 (Custom Background)
         if (customBgColor_.isValid()) {
@@ -379,30 +393,42 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
             const int l = customBgColor_.lightness();
             if (l >= 128) {
                 windowColor = customBgColor_.darker(108);
-                gridColor = customBgColor_.darker(125);
+                gridColor = customBgColor_.darker(120);
+                majorGridColor = customBgColor_.darker(140);
                 borderColor = customBgColor_.darker(160);
                 textColor = QColor(25, 30, 35);
+                accentTextColor = QColor(8, 118, 148);
+                hudBgColor = customBgColor_.darker(114);
             } else {
                 windowColor = customBgColor_.lighter(130);
-                gridColor = customBgColor_.lighter(180);
+                gridColor = customBgColor_.lighter(170);
+                majorGridColor = customBgColor_.lighter(215);
                 borderColor = customBgColor_.lighter(240);
-                textColor = QColor(220, 230, 240);
+                textColor = QColor(210, 224, 236);
+                accentTextColor = QColor(56, 189, 248);
+                hudBgColor = customBgColor_.lighter(145);
             }
         } else {
-            windowColor = QColor(15, 20, 27);
-            plotColor = QColor(4, 9, 14);
-            gridColor = QColor(53, 66, 78);
-            borderColor = QColor(125, 142, 158);
-            textColor = QColor(195, 207, 218);
+            windowColor = QColor(14, 20, 28);
+            plotColor = QColor(5, 10, 16);
+            gridColor = QColor(33, 47, 62);
+            majorGridColor = QColor(50, 72, 94);
+            borderColor = QColor(56, 78, 100);
+            textColor = QColor(162, 182, 202);
+            accentTextColor = QColor(56, 189, 248);
+            hudBgColor = QColor(19, 27, 38);
         }
         break;
-    case 0: // 经典深黑 (Classic Dark)
+    case 0: // 经典深黑 (Classic Dark - Keysight/R&S Instrument Style)
     default:
-        windowColor = QColor(15, 20, 27);
-        plotColor = QColor(4, 9, 14);
-        gridColor = QColor(53, 66, 78);
-        borderColor = QColor(125, 142, 158);
-        textColor = QColor(195, 207, 218);
+        windowColor = QColor(14, 20, 28);
+        plotColor = QColor(5, 10, 16);
+        gridColor = QColor(33, 47, 62);
+        majorGridColor = QColor(50, 72, 94);
+        borderColor = QColor(56, 78, 100);
+        textColor = QColor(162, 182, 202);
+        accentTextColor = QColor(56, 189, 248);
+        hudBgColor = QColor(19, 27, 38);
         break;
     }
 
@@ -411,28 +437,45 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
     painter.setRenderHint(QPainter::Antialiasing, false);
     painter.fillRect(plotRect_, plotColor);
 
-    painter.setPen(QPen(gridColor, 1));
     constexpr int divisions = 10;
     if (gridVisible_) {
-        for (int division = 0; division <= divisions; ++division) {
+        const QPen minorPen(gridColor, 1, Qt::DotLine);
+        const QPen majorPen(majorGridColor, 1, Qt::DashLine);
+        for (int division = 1; division < divisions; ++division) {
             const int x = plotRect_.left() + division * plotRect_.width() / divisions;
             const int y = plotRect_.top() + division * plotRect_.height() / divisions;
-            painter.drawLine(x, plotRect_.top(), x, plotRect_.bottom());
-            painter.drawLine(plotRect_.left(), y, plotRect_.right(), y);
+            painter.setPen(division == divisions / 2 ? majorPen : minorPen);
+            painter.drawLine(x, plotRect_.top() + 1, x, plotRect_.bottom() - 1);
+            painter.drawLine(plotRect_.left() + 1, y, plotRect_.right() - 1, y);
         }
     }
 
+    // Crisp instrument frame + external precision tick marks
     painter.setPen(QPen(borderColor, 1));
     painter.drawRect(plotRect_);
+    for (int division = 0; division <= divisions; ++division) {
+        const int x = plotRect_.left() + division * plotRect_.width() / divisions;
+        const int y = plotRect_.top() + division * plotRect_.height() / divisions;
+        painter.drawLine(plotRect_.left() - 3, y, plotRect_.left(), y);
+        if (division % 2 == 0) {
+            painter.drawLine(x, plotRect_.bottom(), x, plotRect_.bottom() + 4);
+        } else {
+            painter.drawLine(x, plotRect_.bottom(), x, plotRect_.bottom() + 2);
+        }
+    }
+
+    QFont axisFont = painter.font();
+    axisFont.setPointSize(8);
+    painter.setFont(axisFont);
     painter.setPen(textColor);
 
-    const QFontMetrics metrics(painter.font());
+    const QFontMetrics metrics(axisFont);
     for (int division = 0; division <= divisions; ++division) {
         const float amplitude = referenceLevel_
             - static_cast<float>(division) * (referenceLevel_ - bottomLevel_) / divisions;
         const int y = plotRect_.top() + division * plotRect_.height() / divisions;
         const QString label = QStringLiteral("%1").arg(amplitude, 0, 'f', 0);
-        painter.drawText(QRect(2, y - metrics.height() / 2, plotRect_.left() - 8, metrics.height()),
+        painter.drawText(QRect(2, y - metrics.height() / 2, plotRect_.left() - 9, metrics.height()),
                          Qt::AlignRight | Qt::AlignVCenter,
                          label);
     }
@@ -446,18 +489,82 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
             const int x = plotRect_.left() + division * plotRect_.width() / divisions;
             const QString label = formatFrequency(frequency);
             const int width = metrics.horizontalAdvance(label) + 6;
-            painter.drawText(QRect(x - width / 2,
+            const int minX = 2;
+            const int maxX = std::max(minX, widgetSize_.width() - width - 2);
+            const int drawX = std::clamp(x - width / 2, minX, maxX);
+            painter.drawText(QRect(drawX,
                                    plotRect_.bottom() + 7,
                                    width,
                                    metrics.height()),
                              Qt::AlignCenter,
                              label);
         }
-        painter.drawText(QRect(plotRect_.left(), 4, plotRect_.width(), metrics.height()),
-                         Qt::AlignCenter,
-                         QStringLiteral("Center %1    Span %2")
-                             .arg(formatFrequency(frame_->metadata.centerFrequencyHz))
-                             .arg(formatFrequency(frame_->metadata.spanHz)));
+
+        // Top instrument HUD strip flush with plot top border (drawn into staticLayer_, 0 runtime cost)
+        const int hudTop = 4;
+        const int hudH = std::max(18, plotRect_.top() - hudTop);
+        const QRect hudRect(plotRect_.left(), hudTop, plotRect_.width(), hudH);
+        painter.fillRect(hudRect, hudBgColor);
+        painter.setPen(QPen(borderColor, 1));
+        painter.drawRect(hudRect);
+
+        QFont hudFont = axisFont;
+        hudFont.setPointSize(8);
+        hudFont.setBold(true);
+        painter.setFont(hudFont);
+        const QFontMetrics hudMetrics(hudFont);
+
+        // Right-side CAL / UNCAL badge pill
+        const bool isCal = frame_->metadata.calibrated;
+        const QString badgeText = isCal ? QStringLiteral("CAL") : QStringLiteral("UNCAL");
+        const int badgeW = hudMetrics.horizontalAdvance(badgeText) + 12;
+        const QRect badgeRect(hudRect.right() - badgeW - 4,
+                              hudRect.top() + 2,
+                              badgeW,
+                              std::max(12, hudRect.height() - 4));
+        const QColor badgeBg = isCal ? QColor(6, 78, 59) : QColor(66, 38, 12);
+        const QColor badgeBorder = isCal ? QColor(0, 229, 176) : QColor(245, 158, 11);
+        const QColor badgeFg = isCal ? QColor(110, 245, 208) : QColor(253, 210, 120);
+        painter.fillRect(badgeRect, badgeBg);
+        painter.setPen(QPen(badgeBorder, 1));
+        painter.drawRect(badgeRect);
+        painter.setPen(badgeFg);
+        painter.drawText(badgeRect, Qt::AlignCenter, badgeText);
+
+        // Left-to-right instrument readout pairs: CF | SPAN | RBW | REF | N
+        int cursorX = hudRect.left() + 8;
+        const int maxCursorX = badgeRect.left() - 8;
+        auto drawHudPair = [&](const QString& key, const QString& val) {
+            const int keyW = hudMetrics.horizontalAdvance(key) + 4;
+            const int valW = hudMetrics.horizontalAdvance(val) + 12;
+            if (cursorX + keyW + valW > maxCursorX) {
+                return;
+            }
+            painter.setPen(accentTextColor);
+            painter.drawText(QRect(cursorX, hudRect.top(), keyW, hudRect.height()),
+                             Qt::AlignLeft | Qt::AlignVCenter, key);
+            cursorX += keyW;
+            painter.setPen(themeIndex_ == 1 ? QColor(20, 28, 36) : QColor(236, 243, 250));
+            painter.drawText(QRect(cursorX, hudRect.top(), valW, hudRect.height()),
+                             Qt::AlignLeft | Qt::AlignVCenter, val);
+            cursorX += valW;
+        };
+
+        drawHudPair(QStringLiteral("CF"), formatFrequency(frame_->metadata.centerFrequencyHz));
+        drawHudPair(QStringLiteral("SPAN"), formatFrequency(frame_->metadata.spanHz));
+        if (frame_->metadata.rbwHz > 0.0) {
+            drawHudPair(QStringLiteral("RBW"), formatFrequency(frame_->metadata.rbwHz));
+        }
+        drawHudPair(QStringLiteral("REF"),
+                    QStringLiteral("%1 %2")
+                        .arg(referenceLevel_, 0, 'f', 1)
+                        .arg(QString::fromLatin1(amplitudeUnitSymbol(frame_->metadata.unit))));
+        if (frame_->metadata.binCount > 0U) {
+            drawHudPair(QStringLiteral("PTS"), QString::number(frame_->metadata.binCount));
+        }
+
+        painter.setFont(axisFont);
+        painter.setPen(textColor);
     }
 
     painter.save();
@@ -569,11 +676,7 @@ QString RasterSpectrumRenderer::amplitudeUnitText() const
     if (!frame_) {
         return QStringLiteral("dBFS");
     }
-    QString text = QString::fromLatin1(amplitudeUnitSymbol(frame_->metadata.unit));
-    if (!frame_->metadata.calibrated) {
-        text += QStringLiteral(" · 未校准");
-    }
-    return text;
+    return QString::fromLatin1(amplitudeUnitSymbol(frame_->metadata.unit));
 }
 
 } // namespace rtsa

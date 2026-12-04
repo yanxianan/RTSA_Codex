@@ -122,8 +122,9 @@ void CalibrationDialog::buildUi()
     livePeakLabel_ = new QLabel(tr("当前未校准主峰：等待采集帧..."), globalBox);
     livePeakLabel_->setObjectName(QStringLiteral("calLivePeakLabel"));
     livePeakLabel_->setStyleSheet(
-        QStringLiteral("padding: 6px 10px; background: #0f172a; border: 1px solid #334155; "
-                       "border-radius: 4px; color: #22d3ee; font-weight: 600;"));
+        QStringLiteral("padding: 7px 12px; background: #0a1018; border: 1px solid #26384d; "
+                       "border-radius: 5px; color: #38bdf8; font-weight: 600; "
+                       "font-family: 'Cascadia Mono', Consolas, monospace;"));
 
     globalLayout->addLayout(topRow);
     globalLayout->addWidget(livePeakLabel_);
@@ -232,7 +233,9 @@ void CalibrationDialog::buildUi()
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table_->setSelectionBehavior(QAbstractItemView::SelectRows);
     table_->setSelectionMode(QAbstractItemView::SingleSelection);
-    table_->verticalHeader()->setDefaultSectionSize(24);
+    table_->setAlternatingRowColors(true);
+    table_->verticalHeader()->setDefaultSectionSize(25);
+    table_->verticalHeader()->setVisible(false);
     sweepLayout->addWidget(table_, 1);
 
     auto* wizardRow = new QHBoxLayout();

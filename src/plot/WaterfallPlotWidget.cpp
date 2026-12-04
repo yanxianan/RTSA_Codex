@@ -483,8 +483,8 @@ void WaterfallPlotWidget::rebuildStaticLayer()
         return;
     }
 
-    const QColor bgColor = lightTheme_ ? QColor(245, 247, 250) : QColor(14, 18, 24);
-    const QColor plotColor = lightTheme_ ? QColor(248, 250, 252) : QColor(8, 10, 14);
+    const QColor bgColor = lightTheme_ ? QColor(232, 236, 240) : QColor(14, 20, 28);
+    const QColor plotColor = lightTheme_ ? QColor(250, 252, 253) : QColor(5, 10, 16);
     staticLayer_ = QImage(size(), QImage::Format_RGB16);
     staticLayer_.fill(bgColor);
 
@@ -543,8 +543,8 @@ void WaterfallPlotWidget::drawColorBar(QPainter& painter)
     painter.drawImage(QRect(barX, barY, barW, barH), colorBarImage_);
 
     // Border
-    const QColor frameColor = lightTheme_ ? QColor(190, 198, 208) : QColor(48, 58, 72);
-    const QColor textColor = lightTheme_ ? QColor(70, 80, 95) : QColor(160, 175, 195);
+    const QColor frameColor = lightTheme_ ? QColor(102, 114, 126) : QColor(56, 78, 100);
+    const QColor textColor = lightTheme_ ? QColor(35, 42, 48) : QColor(162, 182, 202);
     painter.setPen(QPen(frameColor, 1));
     painter.drawRect(barX, barY, barW, barH);
 
@@ -559,14 +559,14 @@ void WaterfallPlotWidget::drawColorBar(QPainter& painter)
     const QString midText = QStringLiteral("%1").arg(std::round((referenceLevel_ + bottomLevel_) * 0.5F));
     const QString botText = QStringLiteral("%1").arg(std::round(bottomLevel_));
 
-    painter.drawText(barX + barW + 4, barY + metrics.ascent(), topText);
-    painter.drawText(barX + barW + 4, barY + barH / 2 + metrics.ascent() / 2, midText);
-    painter.drawText(barX + barW + 4, barY + barH, botText);
+    painter.drawText(barX + barW + 5, barY + metrics.ascent() + 1, topText);
+    painter.drawText(barX + barW + 5, barY + barH / 2 + metrics.ascent() / 2, midText);
+    painter.drawText(barX + barW + 5, barY + barH, botText);
 
     const QString unitText = latestFrame_
         ? QString::fromLatin1(amplitudeUnitSymbol(latestFrame_->metadata.unit))
         : QStringLiteral("dBFS");
-    painter.drawText(barX - 2, barY - 3, unitText);
+    painter.drawText(barX, barY - 4, unitText);
 }
 
 void WaterfallPlotWidget::drawWaterfallImage(QPainter& painter,
@@ -593,7 +593,7 @@ void WaterfallPlotWidget::drawWaterfallImage(QPainter& painter,
 
 void WaterfallPlotWidget::drawAxisText(QPainter& painter)
 {
-    const QColor textColor = lightTheme_ ? QColor(70, 80, 95) : QColor(160, 175, 195);
+    const QColor textColor = lightTheme_ ? QColor(35, 42, 48) : QColor(162, 182, 202);
     constexpr int kDivisions = 10;
     const double colStep = static_cast<double>(plotRect_.width()) / kDivisions;
     constexpr int kTimeDivisions = 4;
@@ -642,8 +642,8 @@ void WaterfallPlotWidget::drawAxisText(QPainter& painter)
 
 void WaterfallPlotWidget::drawGridAndBorder(QPainter& painter)
 {
-    const QColor frameColor = lightTheme_ ? QColor(190, 198, 208) : QColor(48, 58, 72);
-    const QColor gridColor = lightTheme_ ? QColor(220, 226, 234, 160) : QColor(36, 44, 56, 180);
+    const QColor frameColor = lightTheme_ ? QColor(102, 114, 126) : QColor(56, 78, 100);
+    const QColor gridColor = lightTheme_ ? QColor(206, 214, 222, 160) : QColor(38, 54, 72, 170);
 
     painter.setPen(QPen(frameColor, 1));
     painter.drawRect(plotRect_);
