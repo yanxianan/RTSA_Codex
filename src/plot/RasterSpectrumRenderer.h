@@ -27,6 +27,7 @@ struct RenderContext {
     ConstSpectrumFramePtr frame;
     QSize widgetSize;
     QRect plotRect;
+    double devicePixelRatio = 1.0;
     float referenceLevel = 0.0F;
     float bottomLevel = -140.0F;
     QColor traceColor { 0, 235, 180 };
@@ -48,7 +49,9 @@ struct RasterRenderTiming {
 
 class RasterSpectrumRenderer final {
 public:
-    void setViewport(const QSize& widgetSize, const QRect& plotRect);
+    void setViewport(const QSize& widgetSize,
+                     const QRect& plotRect,
+                     double devicePixelRatio = 1.0);
     void setAmplitudeScale(float referenceLevel, float bottomLevel);
     void setAppearance(const QColor& traceColor, int traceWidth,
                        bool gridVisible, int themeIndex,
@@ -86,6 +89,7 @@ private:
 
     QSize widgetSize_;
     QRect plotRect_;
+    double devicePixelRatio_ = 1.0;
     QImage staticLayer_;
     bool staticLayerDirty_ = true;
     std::uint64_t staticLayerGeneration_ = 0U;

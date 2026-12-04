@@ -16,13 +16,20 @@
 
 namespace rtsa {
 
-void RasterSpectrumRenderer::setViewport(const QSize& widgetSize, const QRect& plotRect)
+void RasterSpectrumRenderer::setViewport(const QSize& widgetSize,
+                                         const QRect& plotRect,
+                                         const double devicePixelRatio)
 {
-    if (widgetSize_ == widgetSize && plotRect_ == plotRect) {
+    const double safeDpr = (std::isfinite(devicePixelRatio) && devicePixelRatio >= 1.0)
+        ? std::min(devicePixelRatio, 4.0)
+        : 1.0;
+    if (widgetSize_ == widgetSize && plotRect_ == plotRect
+        && std::abs(devicePixelRatio_ - safeDpr) < 1.0e-3) {
         return;
     }
     widgetSize_ = widgetSize;
     plotRect_ = plotRect;
+    devicePixelRatio_ = safeDpr;
     staticLayerDirty_ = true;
     rebuildGeometry();
 }
@@ -119,6 +126,7 @@ RenderContext RasterSpectrumRenderer::currentContext() const
     ctx.frame = frame_;
     ctx.widgetSize = widgetSize_;
     ctx.plotRect = plotRect_;
+    ctx.devicePixelRatio = devicePixelRatio_;
     ctx.referenceLevel = referenceLevel_;
     ctx.bottomLevel = bottomLevel_;
     ctx.traceColor = traceColor_;
@@ -146,7 +154,7 @@ void RasterSpectrumRenderer::renderToImage(
     QElapsedTimer totalTimer;
     totalTimer.start();
 
-    setViewport(ctx.widgetSize, ctx.plotRect);
+    setViewport(ctx.widgetSize, ctx.plotRect, ctx.devicePixelRatio);
     setAmplitudeScale(ctx.referenceLevel, ctx.bottomLevel);
     setAppearance(ctx.traceColor, ctx.traceWidth, ctx.gridVisible, ctx.themeIndex, ctx.customBgColor);
     setFrame(ctx.frame);
@@ -170,8 +178,9 @@ void RasterSpectrumRenderer::renderToImage(
     QElapsedTimer staticRestoreTimer;
     staticRestoreTimer.start();
     const bool fullStaticRestore =
-        targetImage.size() != ctx.widgetSize
+        targetImage.size() != staticLayer_.size()
         || targetImage.format() != staticLayer_.format()
+        || std::abs(targetImage.devicePixelRatio() - staticLayer_.devicePixelRatio()) > 1.0e-3
         || targetStaticLayerGeneration != staticLayerGeneration_;
     if (fullStaticRestore) {
         targetImage = staticLayer_.copy();
@@ -224,6 +233,7 @@ void RasterSpectrumRenderer::drawTraceAndMarkers(QPainter& painter)
     painter.save();
     painter.setClipRect(plotRect_);
     painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
 
     if (peakPolyline_.size() > 1) {
         QPen tracePen(traceColor_);
@@ -346,7 +356,11 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
         return;
     }
 
-    staticLayer_ = QImage(widgetSize_, QImage::Format_RGB16);
+    const QSize physSize(
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(widgetSize_.width()) * devicePixelRatio_))),
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(widgetSize_.height()) * devicePixelRatio_))));
+    staticLayer_ = QImage(physSize, QImage::Format_RGB16);
+    staticLayer_.setDevicePixelRatio(devicePixelRatio_);
     QColor windowColor;
     QColor plotColor;
     QColor gridColor;
@@ -435,6 +449,7 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
     staticLayer_.fill(windowColor);
     QPainter painter(&staticLayer_);
     painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.fillRect(plotRect_, plotColor);
 
     constexpr int divisions = 10;
@@ -508,43 +523,49 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
         painter.setPen(QPen(borderColor, 1));
         painter.drawRect(hudRect);
 
-        QFont hudFont = axisFont;
-        hudFont.setPointSize(8);
-        hudFont.setBold(true);
-        painter.setFont(hudFont);
-        const QFontMetrics hudMetrics(hudFont);
+        QFont hudKeyFont = axisFont;
+        hudKeyFont.setPointSize(8);
+        hudKeyFont.setBold(true);
+        QFont hudValFont = axisFont;
+        hudValFont.setPointSize(9);
+        hudValFont.setBold(false);
+        const QFontMetrics keyMetrics(hudKeyFont);
+        const QFontMetrics valMetrics(hudValFont);
 
         // Right-side CAL / UNCAL badge pill
         const bool isCal = frame_->metadata.calibrated;
         const QString badgeText = isCal ? QStringLiteral("CAL") : QStringLiteral("UNCAL");
-        const int badgeW = hudMetrics.horizontalAdvance(badgeText) + 12;
+        const int badgeW = keyMetrics.horizontalAdvance(badgeText) + 12;
         const QRect badgeRect(hudRect.right() - badgeW - 4,
-                              hudRect.top() + 2,
+                              hudRect.top() + 3,
                               badgeW,
-                              std::max(12, hudRect.height() - 4));
+                              std::max(12, hudRect.height() - 6));
         const QColor badgeBg = isCal ? QColor(6, 78, 59) : QColor(66, 38, 12);
         const QColor badgeBorder = isCal ? QColor(0, 229, 176) : QColor(245, 158, 11);
         const QColor badgeFg = isCal ? QColor(110, 245, 208) : QColor(253, 210, 120);
         painter.fillRect(badgeRect, badgeBg);
         painter.setPen(QPen(badgeBorder, 1));
         painter.drawRect(badgeRect);
+        painter.setFont(hudKeyFont);
         painter.setPen(badgeFg);
         painter.drawText(badgeRect, Qt::AlignCenter, badgeText);
 
-        // Left-to-right instrument readout pairs: CF | SPAN | RBW | REF | N
+        // Left-to-right instrument readout pairs: CF | SPAN | RBW | REF | PTS
         int cursorX = hudRect.left() + 8;
         const int maxCursorX = badgeRect.left() - 8;
         auto drawHudPair = [&](const QString& key, const QString& val) {
-            const int keyW = hudMetrics.horizontalAdvance(key) + 4;
-            const int valW = hudMetrics.horizontalAdvance(val) + 12;
+            const int keyW = keyMetrics.horizontalAdvance(key) + 5;
+            const int valW = valMetrics.horizontalAdvance(val) + 14;
             if (cursorX + keyW + valW > maxCursorX) {
                 return;
             }
+            painter.setFont(hudKeyFont);
             painter.setPen(accentTextColor);
             painter.drawText(QRect(cursorX, hudRect.top(), keyW, hudRect.height()),
                              Qt::AlignLeft | Qt::AlignVCenter, key);
             cursorX += keyW;
-            painter.setPen(themeIndex_ == 1 ? QColor(20, 28, 36) : QColor(236, 243, 250));
+            painter.setFont(hudValFont);
+            painter.setPen(themeIndex_ == 1 ? QColor(20, 28, 36) : QColor(240, 246, 252));
             painter.drawText(QRect(cursorX, hudRect.top(), valW, hudRect.height()),
                              Qt::AlignLeft | Qt::AlignVCenter, val);
             cursorX += valW;
@@ -579,11 +600,17 @@ void RasterSpectrumRenderer::rebuildStaticLayer()
 void RasterSpectrumRenderer::restorePlotBackground(QImage& targetImage) const
 {
     if (targetImage.format() != QImage::Format_RGB16
-        || staticLayer_.format() != targetImage.format()) {
+        || staticLayer_.format() != targetImage.format()
+        || targetImage.size() != staticLayer_.size()) {
         return;
     }
 
-    const QRect restoreRect = plotRect_.intersected(targetImage.rect());
+    const int physLeft = static_cast<int>(std::floor(static_cast<double>(plotRect_.left()) * devicePixelRatio_));
+    const int physTop = static_cast<int>(std::floor(static_cast<double>(plotRect_.top()) * devicePixelRatio_));
+    const int physRight = static_cast<int>(std::ceil(static_cast<double>(plotRect_.right() + 1) * devicePixelRatio_)) - 1;
+    const int physBottom = static_cast<int>(std::ceil(static_cast<double>(plotRect_.bottom() + 1) * devicePixelRatio_)) - 1;
+    const QRect physPlotRect(QPoint(physLeft, physTop), QPoint(physRight, physBottom));
+    const QRect restoreRect = physPlotRect.intersected(targetImage.rect());
     if (restoreRect.isEmpty()) {
         return;
     }

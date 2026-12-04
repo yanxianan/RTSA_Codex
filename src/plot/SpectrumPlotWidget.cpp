@@ -32,7 +32,7 @@ SpectrumPlotWidget::SpectrumPlotWidget(QWidget* parent)
     setAttribute(Qt::WA_AcceptTouchEvents, true);
     grabGesture(Qt::PinchGesture);
     grabGesture(Qt::PanGesture);
-    renderer_.setViewport(size(), calculatePlotRect());
+    renderer_.setViewport(size(), calculatePlotRect(), std::max<double>(1.0, devicePixelRatioF()));
 
     // Keep the existing offscreen path as the default; direct mode is opt-in.
     startRenderWorker();
@@ -102,7 +102,7 @@ void SpectrumPlotWidget::setRenderMode(const RenderMode mode)
         if (frame_) {
             renderer_.setFrame(frame_);
         }
-        renderer_.setViewport(size(), calculatePlotRect());
+        renderer_.setViewport(size(), calculatePlotRect(), std::max<double>(1.0, devicePixelRatioF()));
     } else {
         renderMode_ = RenderMode::Offscreen;
         startRenderWorker();
@@ -142,6 +142,7 @@ bool SpectrumPlotWidget::enqueueLatestRenderContext()
     ctx.frame = frame_;
     ctx.widgetSize = size();
     ctx.plotRect = calculatePlotRect();
+    ctx.devicePixelRatio = std::max<double>(1.0, devicePixelRatioF());
 
     {
         std::lock_guard<std::mutex> lock(taskMutex_);
@@ -539,11 +540,16 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
     std::uint64_t paintedPublicationSequence = 0U;
     std::uint64_t paintedTimestampNs = 0U;
 
+    const double dpr = std::max<double>(1.0, devicePixelRatioF());
+    const QSize expectedPhysSize(
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(width()) * dpr))),
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(height()) * dpr))));
+
     if (renderMode_ == RenderMode::Direct) {
         {
             std::lock_guard<std::mutex> renderLock(paintRenderMutex_);
             renderer_.resetFrameTimings();
-            renderer_.setViewport(size(), calculatePlotRect());
+            renderer_.setViewport(size(), calculatePlotRect(), dpr);
             renderer_.setFrame(frame_);
             renderer_.paint(painter);
         }
@@ -557,9 +563,16 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
         {
             std::lock_guard<std::mutex> lock(frontImageMutex_);
             if (hasFrontImage_ && !frontImage_.isNull()
-                && frontImage_.size() == size()) {
-                // Only the damaged slice crosses into the Qt backing store.
-                painter.drawImage(dirty.topLeft(), frontImage_, dirty);
+                && frontImage_.size() == expectedPhysSize) {
+                // Only the damaged slice crosses into the Qt backing store,
+                // mapped 1:1 in physical pixels on HiDPI displays.
+                if (std::abs(dpr - 1.0) < 1.0e-3) {
+                    painter.drawImage(dirty.topLeft(), frontImage_, dirty);
+                } else {
+                    const QRectF srcRect(dirty.x() * dpr, dirty.y() * dpr,
+                                         dirty.width() * dpr, dirty.height() * dpr);
+                    painter.drawImage(QRectF(dirty), frontImage_, srcRect);
+                }
                 renderedFromBuffer = true;
                 paintedPublicationSequence = frontPublicationSequence_;
                 paintedTimestampNs = frontTimestampNs_;
@@ -571,7 +584,7 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
             syncFallbackCount_.fetch_add(1U, std::memory_order_relaxed);
             std::lock_guard<std::mutex> renderLock(paintRenderMutex_);
             renderer_.resetFrameTimings();
-            renderer_.setViewport(size(), calculatePlotRect());
+            renderer_.setViewport(size(), calculatePlotRect(), dpr);
             renderer_.setFrame(frame_);
             renderer_.paint(painter);
             directRender = true;
@@ -601,7 +614,7 @@ void SpectrumPlotWidget::paintEvent(QPaintEvent* event)
 void SpectrumPlotWidget::resizeEvent(QResizeEvent* event)
 {
     QWidget::resizeEvent(event);
-    renderer_.setViewport(event->size(), calculatePlotRect());
+    renderer_.setViewport(event->size(), calculatePlotRect(), std::max<double>(1.0, devicePixelRatioF()));
     invalidateFrontImageAndRerender();
 }
 

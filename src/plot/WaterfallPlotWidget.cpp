@@ -483,13 +483,19 @@ void WaterfallPlotWidget::rebuildStaticLayer()
         return;
     }
 
+    const double dpr = std::max<double>(1.0, devicePixelRatioF());
+    const QSize physSize(
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(width()) * dpr))),
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(height()) * dpr))));
     const QColor bgColor = lightTheme_ ? QColor(232, 236, 240) : QColor(14, 20, 28);
     const QColor plotColor = lightTheme_ ? QColor(250, 252, 253) : QColor(5, 10, 16);
-    staticLayer_ = QImage(size(), QImage::Format_RGB16);
+    staticLayer_ = QImage(physSize, QImage::Format_RGB16);
+    staticLayer_.setDevicePixelRatio(dpr);
     staticLayer_.fill(bgColor);
 
     QPainter painter(&staticLayer_);
     painter.setRenderHint(QPainter::Antialiasing, false);
+    painter.setRenderHint(QPainter::TextAntialiasing, true);
     painter.fillRect(plotRect_, plotColor);
     drawAxisText(painter);
     drawColorBar(painter);
@@ -502,7 +508,11 @@ void WaterfallPlotWidget::paintEvent(QPaintEvent* event)
     if (plotRect_ != calculatePlotRect()) {
         updatePlotGeometry();
     }
-    if (staticLayerDirty_ || staticLayer_.size() != size()) {
+    const double dpr = std::max<double>(1.0, devicePixelRatioF());
+    const QSize expectedPhysSize(
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(width()) * dpr))),
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(height()) * dpr))));
+    if (staticLayerDirty_ || staticLayer_.size() != expectedPhysSize) {
         rebuildStaticLayer();
     }
 
@@ -514,7 +524,13 @@ void WaterfallPlotWidget::paintEvent(QPaintEvent* event)
     painter.setClipRect(dirty);
 
     if (!staticLayer_.isNull()) {
-        painter.drawImage(dirty.topLeft(), staticLayer_, dirty);
+        if (std::abs(dpr - 1.0) < 1.0e-3) {
+            painter.drawImage(dirty.topLeft(), staticLayer_, dirty);
+        } else {
+            const QRectF srcRect(dirty.x() * dpr, dirty.y() * dpr,
+                                 dirty.width() * dpr, dirty.height() * dpr);
+            painter.drawImage(QRectF(dirty), staticLayer_, srcRect);
+        }
     }
 
     drawWaterfallImage(painter, dirty);
