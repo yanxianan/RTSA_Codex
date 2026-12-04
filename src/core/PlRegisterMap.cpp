@@ -4,6 +4,7 @@
 #include <cmath>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <thread>
 
 #ifdef __linux__
@@ -60,6 +61,51 @@ std::uint16_t normalizeCicRate(const std::uint16_t cicRate) noexcept
         return 1U;
     }
     return std::clamp<std::uint16_t>(cicRate, 4U, 8192U);
+}
+
+std::uint8_t recommendedCicTruncForRate(const std::uint16_t cicRate) noexcept
+{
+    const std::uint16_t normalized = normalizeCicRate(cicRate);
+    if (normalized <= 1U) {
+        return kPlCalibrationProfile.cicTrunc;
+    }
+    const double ratio = static_cast<double>(normalized)
+        / static_cast<double>(kPlCalibrationProfile.cicRate);
+    const long long recommended = static_cast<long long>(kPlCalibrationProfile.cicTrunc)
+        + std::llround(5.0 * std::log2(ratio));
+    return static_cast<std::uint8_t>(std::clamp<long long>(recommended, 0LL, 80LL));
+}
+
+double datapathGainDeltaDb(const std::uint16_t cicRate,
+                           const std::uint8_t cicTrunc) noexcept
+{
+    const std::uint16_t normalized = normalizeCicRate(cicRate);
+    if (normalized <= 1U) {
+        return kPlCicBypassGainDeltaDb;
+    }
+    const double rate = static_cast<double>(normalized);
+    const double referenceRate =
+        static_cast<double>(normalizeCicRate(kPlCalibrationProfile.cicRate));
+    const double cicDb = 100.0 * std::log10(rate / referenceRate);
+    const double truncDb = -6.0205999132796240
+        * (static_cast<double>(std::min<std::uint8_t>(cicTrunc, 80U))
+           - static_cast<double>(kPlCalibrationProfile.cicTrunc));
+    return cicDb + truncDb;
+}
+
+std::int32_t compensatedCalibrationOffsetQ16_16(
+    const std::uint16_t cicRate,
+    const std::uint8_t cicTrunc,
+    const std::int32_t baseOffsetQ16_16) noexcept
+{
+    const double gainDeltaDb = datapathGainDeltaDb(cicRate, cicTrunc);
+    const double compensated = static_cast<double>(baseOffsetQ16_16)
+        - gainDeltaDb * 65536.0;
+    const double clamped = std::clamp(
+        compensated,
+        static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+        static_cast<double>(std::numeric_limits<std::int32_t>::max()));
+    return static_cast<std::int32_t>(std::llround(clamped));
 }
 
 double plDecimatedSampleRateHz(const std::uint16_t cicRate,

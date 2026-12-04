@@ -16,6 +16,7 @@
 #include "sources/SimulatedSpectrumSource.h"
 #include "sources/SpectrumSourceFactory.h"
 #include "sources/SimulationScenarioWriter.h"
+#include "ui/CalibrationDialog.h"
 #include "ui/FrequencySpinBox.h"
 #include "ui/UnfocusedWheelFilter.h"
 
@@ -48,6 +49,7 @@
 #include <QMessageBox>
 #include <QPixmap>
 #include <QPoint>
+#include <QStandardPaths>
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollArea>
@@ -1166,6 +1168,11 @@ void MainWindow::configureSourceFromUi()
             }
         }
         cfg.traceMode = 1U; // PL data path implements Max Hold.
+        // Auto-compensate digital gain differences across every Span/CIC profile
+        // (including CIC=1 bypass +6.02 dB and CIC=8192/trunc=80 residual +6.02 dB)
+        // so switching Span or RBW causes 0.00 dB relative amplitude drift.
+        cfg.calibrationOffsetQ16_16 = compensatedCalibrationOffsetQ16_16(
+            cfg.cicRate, cfg.cicTrunc, kPlDefaultCalibrationOffsetQ16_16);
         cfg.frameBytes = static_cast<std::uint32_t>(spectrumFrameBytesForVersion(
             static_cast<std::uint32_t>(cfg.binCount),
             static_cast<std::uint8_t>(SpectrumDataFormat::Int16LogDb001),
@@ -2697,6 +2704,9 @@ void MainWindow::buildMenuBar()
     auto* telemetryAction = toolsMenu->addAction(
         tr("实时遥测监控..."), this, &MainWindow::showTelemetryDialog);
     telemetryAction->setObjectName(QStringLiteral("actionTelemetry"));
+    calibrationAction_ = toolsMenu->addAction(
+        tr("幅度与频响校准 (&C)..."), this, &MainWindow::showCalibrationDialog);
+    calibrationAction_->setObjectName(QStringLiteral("actionCalibration"));
     toolsMenu->addSeparator();
     hardwareDialogAction_ = toolsMenu->addAction(
         tr("高级硬件参数（工程模式）..."), this, [this] {
@@ -3192,6 +3202,13 @@ QWidget* MainWindow::buildHardwareGroup()
     cicTruncSpin_->setKeyboardTracking(false);
     cicTruncSpin_->setSuffix(tr(" 位"));
 
+    autoCicTruncCheck_ = new QCheckBox(tr("随分析带宽自动截位（防饱和 + 零增益漂移）"), group);
+    autoCicTruncCheck_->setObjectName(QStringLiteral("autoCicTrunc"));
+    autoCicTruncCheck_->setChecked(true);
+    autoCicTruncCheck_->setToolTip(
+        tr("开启后，切换 CIC 抽取率/分析带宽/目标 RBW 时自动按 31 + 5·log2(R/8) 设置 CIC 截位，"
+           "同时将 CIC=1 旁路及截位残余增益通过 0x118 自动归零。"));
+
     hbLevelSpin_ = new QSpinBox(group);
     hbLevelSpin_->setObjectName(QStringLiteral("hbLevel"));
     hbLevelSpin_->setRange(0, 6);
@@ -3242,6 +3259,7 @@ QWidget* MainWindow::buildHardwareGroup()
 
     form->addRow(tr("CIC 抽取"), cicRateSpin_);
     form->addRow(tr("CIC 截位"), cicTruncSpin_);
+    form->addRow(QString(), autoCicTruncCheck_);
     form->addRow(tr("HB 级数"), hbLevelSpin_);
     form->addRow(tr("Max Hold"), maxHoldFramesSpin_);
     form->addRow(tr("FFT 重叠率"), overlapModeCombo_);
@@ -3275,6 +3293,28 @@ QWidget* MainWindow::buildDisplayGroup()
     verticalScaleSpin_->setValue(14.0);
     verticalScaleSpin_->setSuffix(tr(" dB/格"));
 
+    amplitudeUnitCombo_ = new QComboBox(group);
+    amplitudeUnitCombo_->setObjectName(QStringLiteral("amplitudeUnit"));
+    amplitudeUnitCombo_->addItem(QStringLiteral("dBFS"),
+                                 static_cast<int>(AmplitudeUnit::Dbfs));
+    amplitudeUnitCombo_->addItem(QStringLiteral("dBm"),
+                                 static_cast<int>(AmplitudeUnit::Dbm));
+    amplitudeUnitCombo_->setToolTip(
+        tr("切换频谱、瀑布图、Marker 与 CSV 导出的幅度单位；"
+           "dBm 绝对功率精度依赖“幅度校准”向导或 CSV 频响校准表。"));
+
+    auto* calRow = new QWidget(group);
+    auto* calLayout = new QHBoxLayout(calRow);
+    calLayout->setContentsMargins(0, 0, 0, 0);
+    calLayout->setSpacing(6);
+    calibrationStatusLabel_ = new QLabel(tr("未校准"), calRow);
+    calibrationStatusLabel_->setObjectName(QStringLiteral("calibrationStatusLabel"));
+    calibrationStatusLabel_->setStyleSheet(QStringLiteral("color: #f59e0b; font-weight: 600;"));
+    calibrationButton_ = new QPushButton(tr("校准 / CSV..."), calRow);
+    calibrationButton_->setObjectName(QStringLiteral("calibrationButton"));
+    calLayout->addWidget(calibrationStatusLabel_, 1);
+    calLayout->addWidget(calibrationButton_);
+
     autoTuneButton_ = new QPushButton(tr("自动设置 (Auto Set / F5)"), group);
     autoTuneButton_->setObjectName(QStringLiteral("autoTuneButton"));
     autoTuneButton_->setMinimumHeight(34);
@@ -3293,6 +3333,8 @@ QWidget* MainWindow::buildDisplayGroup()
     form->addRow(tr("参考电平"), referenceLevelSpin_);
     form->addRow(tr("底部电平"), bottomLevelSpin_);
     form->addRow(tr("垂直刻度"), verticalScaleSpin_);
+    form->addRow(tr("幅度单位"), amplitudeUnitCombo_);
+    form->addRow(tr("频响校准"), calRow);
     form->addRow(autoTuneButton_);
     form->addRow(fullScreenButton_);
     return group;
@@ -3912,9 +3954,24 @@ void MainWindow::connectUi()
             const QSignalBlocker blocker(cicRateSpin_);
             cicRateSpin_->setValue(4);
         }
+        if (autoCicTruncCheck_ && autoCicTruncCheck_->isChecked() && cicTruncSpin_) {
+            const QSignalBlocker truncBlocker(cicTruncSpin_);
+            cicTruncSpin_->setValue(static_cast<int>(recommendedCicTruncForRate(
+                static_cast<std::uint16_t>(cicRateSpin_->value()))));
+        }
         updateHardwareUiState();
         applyNonFrequencySourceConfiguration();
     });
+    if (autoCicTruncCheck_) {
+        connect(autoCicTruncCheck_, &QCheckBox::toggled, this, [this](const bool checked) {
+            if (checked && cicRateSpin_ && cicTruncSpin_) {
+                const QSignalBlocker truncBlocker(cicTruncSpin_);
+                cicTruncSpin_->setValue(static_cast<int>(recommendedCicTruncForRate(
+                    static_cast<std::uint16_t>(cicRateSpin_->value()))));
+                applyNonFrequencySourceConfiguration();
+            }
+        });
+    }
     connect(cicTruncSpin_, qOverload<int>(&QSpinBox::valueChanged),
             this, &MainWindow::applyNonFrequencySourceConfiguration);
     connect(hbLevelSpin_, qOverload<int>(&QSpinBox::valueChanged),
@@ -3959,6 +4016,14 @@ void MainWindow::connectUi()
             this, &MainWindow::applyAmplitudeScale);
     connect(verticalScaleSpin_, &QDoubleSpinBox::editingFinished,
             this, &MainWindow::applyVerticalScale);
+    if (amplitudeUnitCombo_) {
+        connect(amplitudeUnitCombo_, qOverload<int>(&QComboBox::currentIndexChanged),
+                this, [this](int) { applyAmplitudeUnitFromUi(); });
+    }
+    if (calibrationButton_) {
+        connect(calibrationButton_, &QPushButton::clicked,
+                this, &MainWindow::showCalibrationDialog);
+    }
 
     connect(source_.get(), &ISpectrumSource::stateChanged,
             this, &MainWindow::handleSourceState);
@@ -4038,11 +4103,42 @@ void MainWindow::loadSettings()
         const QSignalBlocker hbBlocker(hbLevelSpin_);
         cicRateSpin_->setValue(settings.dmaCicRate);
         hbLevelSpin_->setValue(settings.dmaHbLevel);
+        if (autoCicTruncCheck_) {
+            const QSignalBlocker autoBlocker(autoCicTruncCheck_);
+            autoCicTruncCheck_->setChecked(settings.dmaAutoCicTrunc);
+        }
+        if (cicTruncSpin_ && settings.dmaAutoCicTrunc) {
+            const QSignalBlocker truncBlocker(cicTruncSpin_);
+            cicTruncSpin_->setValue(static_cast<int>(recommendedCicTruncForRate(
+                static_cast<std::uint16_t>(settings.dmaCicRate))));
+        }
     }
     if (overlapModeCombo_) {
         const QSignalBlocker overlapBlocker(overlapModeCombo_);
         const int idx = overlapModeCombo_->findData(settings.dmaOverlapMode);
         overlapModeCombo_->setCurrentIndex(idx >= 0 ? idx : 0);
+    }
+
+    // Restore amplitude unit & frequency-response calibration table if present.
+    {
+        AmplitudeCalibrationConfig loadedCal;
+        loadedCal.displayUnit = (settings.amplitudeUnit == 1)
+            ? AmplitudeUnit::Dbm
+            : AmplitudeUnit::Dbfs;
+        loadedCal.externalAttenuationDb = settings.externalAttenuationDb;
+        loadedCal.enabled = settings.amplitudeCalibrationEnabled;
+        QString calPath = settings.calibrationFilePath;
+        if (!calPath.isEmpty() && QFileInfo::exists(calPath)) {
+            std::string err;
+            if (!loadedCal.table.loadFromCsvFile(calPath.toStdString(), err)) {
+                qWarning() << "Failed to load saved calibration CSV:"
+                           << calPath << QString::fromStdString(err);
+                loadedCal.enabled = false;
+            }
+        } else if (loadedCal.table.empty()) {
+            loadedCal.enabled = false;
+        }
+        applyCalibrationConfig(loadedCal, calPath, false);
     }
     sourceFrameRateSpin_->setValue(settings.sourceFrameRate);
     noiseFloorSpin_->setValue(settings.noiseFloorDbfs);
@@ -4149,9 +4245,16 @@ void MainWindow::saveSettings() const
         settings.dmaCicRate = cicRateSpin_->value();
         settings.dmaHbLevel = hbLevelSpin_->value();
     }
+    if (autoCicTruncCheck_) {
+        settings.dmaAutoCicTrunc = autoCicTruncCheck_->isChecked();
+    }
     if (overlapModeCombo_) {
         settings.dmaOverlapMode = overlapModeCombo_->currentData().toInt();
     }
+    settings.amplitudeUnit = (calibrationConfig_.displayUnit == AmplitudeUnit::Dbm) ? 1 : 0;
+    settings.amplitudeCalibrationEnabled = calibrationConfig_.enabled;
+    settings.externalAttenuationDb = calibrationConfig_.externalAttenuationDb;
+    settings.calibrationFilePath = calibrationFilePath_;
     settings.sourceFrameRate = sourceFrameRateSpin_->value();
     settings.noiseFloorDbfs = noiseFloorSpin_->value();
     if (simulationControl_) {
@@ -4676,6 +4779,9 @@ void MainWindow::updateHardwareUiState()
         cicTruncSpin_->setEnabled(
             isDma && (!cicRateSpin_ || cicRateSpin_->value() != 1));
     }
+    if (autoCicTruncCheck_) {
+        autoCicTruncCheck_->setEnabled(isDma);
+    }
     const bool ddsSelected = dmaModeCombo_
         && dmaModeCombo_->currentData().toInt() == 1;
     const int hardwareMode = dmaModeCombo_
@@ -4801,6 +4907,11 @@ void MainWindow::applySpanPlan(const int index)
         const QSignalBlocker hbBlocker(hbLevelSpin_);
         cicRateSpin_->setValue(plan.x());
         hbLevelSpin_->setValue(plan.y());
+        if (autoCicTruncCheck_ && autoCicTruncCheck_->isChecked() && cicTruncSpin_) {
+            const QSignalBlocker truncBlocker(cicTruncSpin_);
+            cicTruncSpin_->setValue(static_cast<int>(recommendedCicTruncForRate(
+                static_cast<std::uint16_t>(plan.x()))));
+        }
     }
     updateHardwareUiState();
     applyNonFrequencySourceConfiguration();
@@ -4836,6 +4947,10 @@ void MainWindow::applyRbwPlan(const int index)
         const QSignalBlocker hbBlocker(hbLevelSpin_);
         cicRateSpin_->setValue(static_cast<int>(plan.cicRate));
         hbLevelSpin_->setValue(static_cast<int>(plan.hbLevel));
+        if (autoCicTruncCheck_ && autoCicTruncCheck_->isChecked() && cicTruncSpin_) {
+            const QSignalBlocker truncBlocker(cicTruncSpin_);
+            cicTruncSpin_->setValue(static_cast<int>(recommendedCicTruncForRate(plan.cicRate)));
+        }
     }
     dmaFftSize_ = (plan.fftPoints == 4096U) ? 4096 : 1024;
     if (fftSizeCombo_) {
@@ -4847,6 +4962,169 @@ void MainWindow::applyRbwPlan(const int index)
     }
     updateHardwareUiState();
     applyNonFrequencySourceConfiguration();
+}
+
+void MainWindow::showCalibrationDialog()
+{
+    CalibrationDialog dialog(
+        calibrationConfig_,
+        calibrationFilePath_,
+        [this](const double targetFreqHz, const double searchWindowHz,
+               double& outPeakFreqHz, double& outRawDbfs) {
+            return sampleUncalibratedPeak(targetFreqHz, searchWindowHz,
+                                          outPeakFreqHz, outRawDbfs);
+        },
+        [this](const double centerFreqHz) {
+            if (centerFrequencySpin_) {
+                centerFrequencySpin_->setFrequencyHz(centerFreqHz);
+                applySourceConfiguration();
+            }
+        },
+        this);
+
+    connect(&dialog, &CalibrationDialog::calibrationApplied,
+            this, [this](const AmplitudeCalibrationConfig& cfg, const QString& path) {
+        applyCalibrationConfig(cfg, path, true);
+    });
+    dialog.exec();
+}
+
+void MainWindow::applyAmplitudeUnitFromUi()
+{
+    if (!amplitudeUnitCombo_) {
+        return;
+    }
+    const auto unit = static_cast<AmplitudeUnit>(
+        amplitudeUnitCombo_->currentData().toInt());
+    AmplitudeCalibrationConfig next = calibrationConfig_;
+    next.displayUnit = unit;
+    if (unit == AmplitudeUnit::Dbm && !next.table.empty()) {
+        next.enabled = true;
+    } else if (unit == AmplitudeUnit::Dbfs) {
+        next.enabled = false;
+    }
+    applyCalibrationConfig(next, calibrationFilePath_, false);
+}
+
+void MainWindow::applyCalibrationConfig(const AmplitudeCalibrationConfig& config,
+                                        const QString& filePath,
+                                        const bool persistDefaultCopy)
+{
+    calibrationConfig_ = config;
+    calibrationFilePath_ = filePath;
+
+    // Persist newly created bench calibration tables into AppConfigLocation when
+    // no explicit CSV path has been chosen yet, so calibration survives restarts.
+    if (persistDefaultCopy && settingsEnabled_ && !calibrationConfig_.table.empty()
+        && calibrationFilePath_.isEmpty()) {
+        const QString cfgDir =
+            QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+        if (!cfgDir.isEmpty()) {
+            QDir().mkpath(cfgDir);
+            const QString defaultPath = cfgDir + QStringLiteral("/rtsa_calibration.csv");
+            std::string ioErr;
+            if (calibrationConfig_.table.saveToCsvFile(defaultPath.toStdString(), ioErr)) {
+                calibrationFilePath_ = defaultPath;
+            }
+        }
+    }
+
+    pipeline_.setAmplitudeCalibration(calibrationConfig_);
+    updateCalibrationStatusUi();
+    refreshDisplay();
+    refreshMarkerLabels();
+}
+
+void MainWindow::updateCalibrationStatusUi()
+{
+    if (amplitudeUnitCombo_) {
+        const QSignalBlocker blocker(amplitudeUnitCombo_);
+        const int idx = amplitudeUnitCombo_->findData(
+            static_cast<int>(calibrationConfig_.displayUnit));
+        if (idx >= 0) {
+            amplitudeUnitCombo_->setCurrentIndex(idx);
+        }
+    }
+
+    const QString unitSuffix = (calibrationConfig_.displayUnit == AmplitudeUnit::Dbm)
+        ? tr(" dBm")
+        : tr(" dBFS");
+    if (referenceLevelSpin_) {
+        referenceLevelSpin_->setSuffix(unitSuffix);
+    }
+    if (bottomLevelSpin_) {
+        bottomLevelSpin_->setSuffix(unitSuffix);
+    }
+
+    if (calibrationStatusLabel_) {
+        const double ext = calibrationConfig_.externalAttenuationDb;
+        const QString extTag = (std::abs(ext) > 1.0e-3)
+            ? tr(" · 外衰 %1%2 dB").arg(ext > 0.0 ? QStringLiteral("+") : QString()).arg(ext, 0, 'f', 1)
+            : QString();
+        if (calibrationConfig_.isCalibrated()) {
+            calibrationStatusLabel_->setText(
+                tr("已校准 (%1 点%2)")
+                    .arg(calibrationConfig_.table.size())
+                    .arg(extTag));
+            calibrationStatusLabel_->setStyleSheet(
+                QStringLiteral("color: #00e5b0; font-weight: 600;"));
+        } else if (!calibrationConfig_.table.empty()) {
+            calibrationStatusLabel_->setText(
+                tr("已暂停 (%1 点%2)")
+                    .arg(calibrationConfig_.table.size())
+                    .arg(extTag));
+            calibrationStatusLabel_->setStyleSheet(
+                QStringLiteral("color: #94a3b8; font-weight: 600;"));
+        } else {
+            calibrationStatusLabel_->setText(tr("未校准%1").arg(extTag));
+            calibrationStatusLabel_->setStyleSheet(
+                QStringLiteral("color: #f59e0b; font-weight: 600;"));
+        }
+    }
+}
+
+bool MainWindow::sampleUncalibratedPeak(const double targetFreqHz,
+                                        const double searchWindowHz,
+                                        double& outPeakFreqHz,
+                                        double& outRawDbfs) const
+{
+    const ConstSpectrumFramePtr frame = pipeline_.latestUncalibrated();
+    if (!frame || frame->binCount() == 0U || frame->metadata.spanHz <= 0.0) {
+        return false;
+    }
+
+    const std::size_t n = frame->binCount();
+    const double startHz = frame->startFrequencyHz();
+    const double stopHz = frame->stopFrequencyHz();
+    const double binWidthHz = frame->metadata.spanHz / static_cast<double>(n);
+
+    std::size_t beginBin = 0U;
+    std::size_t endBin = n;
+    if (targetFreqHz > 0.0 && targetFreqHz >= startHz && targetFreqHz <= stopHz) {
+        const double window = (searchWindowHz > 0.0)
+            ? searchWindowHz
+            : std::max(binWidthHz * 5.0, frame->metadata.spanHz * 0.01);
+        const double lo = std::clamp(targetFreqHz - window, startHz, stopHz);
+        const double hi = std::clamp(targetFreqHz + window, startHz, stopHz);
+        beginBin = static_cast<std::size_t>(std::floor((lo - startHz) / binWidthHz));
+        endBin = static_cast<std::size_t>(std::ceil((hi - startHz) / binWidthHz)) + 1U;
+        beginBin = std::min(beginBin, n - 1U);
+        endBin = std::clamp(endBin, beginBin + 1U, n);
+    }
+
+    std::size_t bestBin = beginBin;
+    float bestDb = frame->binDb(beginBin);
+    for (std::size_t i = beginBin + 1U; i < endBin; ++i) {
+        const float db = frame->binDb(i);
+        if (db > bestDb) {
+            bestDb = db;
+            bestBin = i;
+        }
+    }
+
+    outPeakFreqHz = startHz + (static_cast<double>(bestBin) + 0.5) * binWidthHz;
+    outRawDbfs = static_cast<double>(bestDb);
+    return std::isfinite(outPeakFreqHz) && std::isfinite(outRawDbfs);
 }
 
 void MainWindow::updateRbwPlanFromHardware()

@@ -1,4 +1,5 @@
 #include "core/NcoFrequency.h"
+#include "core/PlRegisterMap.h"
 #include "plot/SpectrumPlotWidget.h"
 #include "plot/WaterfallPlotWidget.h"
 #include "sources/DmaSpectrumSource.h"
@@ -81,6 +82,8 @@ private slots:
     void dmaHardwareControlsConfigureSource();
     void dmaSpanPlanDrivesHardwareAndRbw();
     void dmaVariableFftAndRbwPlanConfigureHardware();
+    void dmaAutoCicTruncAndGainZeroingTrackSpanPlans();
+    void amplitudeUnitSwitchesSuffixes();
     void dmaParameterEditsApplyWithoutManualCommit();
     void initialScenarioPopulatesControlsAndSource();
     void invalidSweepOffsetsAreCorrected();
@@ -617,6 +620,65 @@ void MainWindowTests::dmaVariableFftAndRbwPlanConfigureHardware()
     QCOMPARE(coarsest.frameBytes, std::uint32_t(2128U));
     QCOMPARE(coarsest.cicRate, std::uint16_t(1U));
     QCOMPARE(coarsest.hbLevel, std::uint8_t(0U));
+}
+
+void MainWindowTests::dmaAutoCicTruncAndGainZeroingTrackSpanPlans()
+{
+    auto source = std::make_unique<DmaSpectrumSource>();
+    auto* sourceObserver = source.get();
+    MainWindow window(std::move(source), nullptr, false);
+
+    auto* spanPlan = window.findChild<QComboBox*>(QStringLiteral("spanPlan"));
+    auto* cicTrunc = window.findChild<QSpinBox*>(QStringLiteral("cicTrunc"));
+    QVERIFY(spanPlan && cicTrunc);
+
+    // 4.88 MHz (CIC=16, HB=2) -> auto cicTrunc = 36, 0 dB gain delta.
+    const int idx16 = spanPlan->findData(QPoint(16, 2));
+    QVERIFY(idx16 >= 0);
+    spanPlan->setCurrentIndex(idx16);
+    QCOMPARE(cicTrunc->value(), 36);
+    QCOMPARE(sourceObserver->configuration().cicTrunc, std::uint8_t(36U));
+    QCOMPARE(sourceObserver->configuration().calibrationOffsetQ16_16,
+             kPlDefaultCalibrationOffsetQ16_16);
+
+    // 9.54 kHz (CIC=8192, HB=2) -> auto cicTrunc clamps at 80, 0x118 cancels +6.02 dB residual.
+    const int idx8192 = spanPlan->findData(QPoint(8192, 2));
+    QVERIFY(idx8192 >= 0);
+    spanPlan->setCurrentIndex(idx8192);
+    QCOMPARE(cicTrunc->value(), 80);
+    QCOMPARE(sourceObserver->configuration().cicTrunc, std::uint8_t(80U));
+    const double cal8192Db =
+        static_cast<double>(sourceObserver->configuration().calibrationOffsetQ16_16) / 65536.0;
+    QVERIFY(std::abs(cal8192Db - (-190.0 - 6.0206)) < 0.01);
+
+    // 312.5 MHz (CIC=1, HB=0) bypass -> 0x118 cancels +6.02 dB bypass step.
+    const int idx1 = spanPlan->findData(QPoint(1, 0));
+    QVERIFY(idx1 >= 0);
+    spanPlan->setCurrentIndex(idx1);
+    const double calBypassDb =
+        static_cast<double>(sourceObserver->configuration().calibrationOffsetQ16_16) / 65536.0;
+    QVERIFY(std::abs(calBypassDb - (-190.0 - 6.0206)) < 0.01);
+}
+
+void MainWindowTests::amplitudeUnitSwitchesSuffixes()
+{
+    MainWindow window(std::make_unique<SimulatedSpectrumSource>(), nullptr, false);
+    auto* unitCombo = window.findChild<QComboBox*>(QStringLiteral("amplitudeUnit"));
+    auto* refSpin = window.findChild<QDoubleSpinBox*>(QStringLiteral("referenceLevel"));
+    auto* botSpin = window.findChild<QDoubleSpinBox*>(QStringLiteral("bottomLevel"));
+    auto* calBtn = window.findChild<QPushButton*>(QStringLiteral("calibrationButton"));
+    QVERIFY(unitCombo && refSpin && botSpin && calBtn);
+
+    const int dbmIdx = unitCombo->findData(static_cast<int>(AmplitudeUnit::Dbm));
+    QVERIFY(dbmIdx >= 0);
+    unitCombo->setCurrentIndex(dbmIdx);
+    QVERIFY(refSpin->suffix().contains(QStringLiteral("dBm")));
+    QVERIFY(botSpin->suffix().contains(QStringLiteral("dBm")));
+
+    const int dbfsIdx = unitCombo->findData(static_cast<int>(AmplitudeUnit::Dbfs));
+    QVERIFY(dbfsIdx >= 0);
+    unitCombo->setCurrentIndex(dbfsIdx);
+    QVERIFY(refSpin->suffix().contains(QStringLiteral("dBFS")));
 }
 
 void MainWindowTests::dmaParameterEditsApplyWithoutManualCommit()

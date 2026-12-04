@@ -46,6 +46,11 @@ void SettingsTests::validSettingsRoundTrip()
     expected.dmaHbLevel = 0;
     expected.dmaOverlapMode = 2;
     expected.dmaFftSize = 4096;
+    expected.dmaAutoCicTrunc = false;
+    expected.amplitudeUnit = 1;
+    expected.amplitudeCalibrationEnabled = true;
+    expected.externalAttenuationDb = 20.5;
+    expected.calibrationFilePath = QStringLiteral("/home/root/cal.csv");
     expected.binCount = 65536;
     expected.sourceFrameRate = 500.0;
     expected.unthrottled = true;
@@ -80,6 +85,12 @@ void SettingsTests::validSettingsRoundTrip()
     QCOMPARE(loaded.settings.dmaHbLevel, expected.dmaHbLevel);
     QCOMPARE(loaded.settings.dmaOverlapMode, expected.dmaOverlapMode);
     QCOMPARE(loaded.settings.dmaFftSize, expected.dmaFftSize);
+    QCOMPARE(loaded.settings.dmaAutoCicTrunc, expected.dmaAutoCicTrunc);
+    QCOMPARE(loaded.settings.amplitudeUnit, expected.amplitudeUnit);
+    QCOMPARE(loaded.settings.amplitudeCalibrationEnabled,
+             expected.amplitudeCalibrationEnabled);
+    QCOMPARE(loaded.settings.externalAttenuationDb, expected.externalAttenuationDb);
+    QCOMPARE(loaded.settings.calibrationFilePath, expected.calibrationFilePath);
     QCOMPARE(loaded.settings.binCount, expected.binCount);
     QCOMPARE(loaded.settings.traceMode, expected.traceMode);
     QCOMPARE(loaded.settings.displayViewMode, expected.displayViewMode);

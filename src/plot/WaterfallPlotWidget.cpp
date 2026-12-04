@@ -1,4 +1,5 @@
 #include "plot/WaterfallPlotWidget.h"
+#include "core/AmplitudeUnits.h"
 #include "core/FrequencyMapper.h"
 
 #include <QApplication>
@@ -562,7 +563,9 @@ void WaterfallPlotWidget::drawColorBar(QPainter& painter)
     painter.drawText(barX + barW + 4, barY + barH / 2 + metrics.ascent() / 2, midText);
     painter.drawText(barX + barW + 4, barY + barH, botText);
 
-    const QString unitText = QStringLiteral("dBFS");
+    const QString unitText = latestFrame_
+        ? QString::fromLatin1(amplitudeUnitSymbol(latestFrame_->metadata.unit))
+        : QStringLiteral("dBFS");
     painter.drawText(barX - 2, barY - 3, unitText);
 }
 

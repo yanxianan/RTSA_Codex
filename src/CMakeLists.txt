@@ -1,5 +1,7 @@
 add_library(rtsa_core STATIC
     core/AmplitudeUnits.h
+    core/CalibrationTable.cpp
+    core/CalibrationTable.h
     core/EnvelopeReducer.cpp
     core/EnvelopeReducer.h
     core/FramePool.cpp
@@ -38,6 +40,8 @@ add_executable(rtsa_app
     app/main.cpp
     ui/ApplicationTheme.cpp
     ui/ApplicationTheme.h
+    ui/CalibrationDialog.cpp
+    ui/CalibrationDialog.h
     ui/FrequencySpinBox.cpp
     ui/FrequencySpinBox.h
     ui/UnfocusedWheelFilter.h

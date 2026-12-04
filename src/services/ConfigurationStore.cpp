@@ -159,7 +159,10 @@ bool AppSettings::isValid() const noexcept
         && averageCount >= 1 && averageCount <= 1024
         && displayViewMode >= 0 && displayViewMode <= 2
         && waterfallColormap >= 0 && waterfallColormap <= 4
-        && waterfallHistoryDepth >= 64 && waterfallHistoryDepth <= 2048;
+        && waterfallHistoryDepth >= 64 && waterfallHistoryDepth <= 2048
+        && amplitudeUnit >= 0 && amplitudeUnit <= 1
+        && std::isfinite(externalAttenuationDb)
+        && externalAttenuationDb >= -60.0 && externalAttenuationDb <= 120.0;
 }
 
 SettingsLoadResult ConfigurationStore::load(QSettings& storage)
@@ -208,6 +211,19 @@ SettingsLoadResult ConfigurationStore::load(QSettings& storage)
                    defaults.dmaOverlapMode, candidate.dmaOverlapMode)
         && readInt(storage, QStringLiteral("dmaFftSize"),
                    defaults.dmaFftSize, candidate.dmaFftSize)
+        && readBool(storage, QStringLiteral("dmaAutoCicTrunc"),
+                    defaults.dmaAutoCicTrunc, candidate.dmaAutoCicTrunc)
+        && readInt(storage, QStringLiteral("amplitudeUnit"),
+                   defaults.amplitudeUnit, candidate.amplitudeUnit)
+        && readBool(storage, QStringLiteral("amplitudeCalibrationEnabled"),
+                    defaults.amplitudeCalibrationEnabled,
+                    candidate.amplitudeCalibrationEnabled)
+        && readDouble(storage, QStringLiteral("externalAttenuationDb"),
+                      defaults.externalAttenuationDb,
+                      candidate.externalAttenuationDb)
+        && readString(storage, QStringLiteral("calibrationFilePath"),
+                      defaults.calibrationFilePath,
+                      candidate.calibrationFilePath)
         && readDouble(storage, QStringLiteral("sourceFrameRate"),
                       defaults.sourceFrameRate, candidate.sourceFrameRate)
         && readBool(storage, QStringLiteral("unthrottled"),
@@ -322,6 +338,14 @@ SettingsSaveResult ConfigurationStore::save(QSettings& storage,
     storage.setValue(QStringLiteral("dmaHbLevel"), settings.dmaHbLevel);
     storage.setValue(QStringLiteral("dmaOverlapMode"), settings.dmaOverlapMode);
     storage.setValue(QStringLiteral("dmaFftSize"), settings.dmaFftSize);
+    storage.setValue(QStringLiteral("dmaAutoCicTrunc"), settings.dmaAutoCicTrunc);
+    storage.setValue(QStringLiteral("amplitudeUnit"), settings.amplitudeUnit);
+    storage.setValue(QStringLiteral("amplitudeCalibrationEnabled"),
+                     settings.amplitudeCalibrationEnabled);
+    storage.setValue(QStringLiteral("externalAttenuationDb"),
+                     settings.externalAttenuationDb);
+    storage.setValue(QStringLiteral("calibrationFilePath"),
+                     settings.calibrationFilePath);
     storage.setValue(QStringLiteral("sourceFrameRate"), settings.sourceFrameRate);
     storage.setValue(QStringLiteral("unthrottled"), settings.unthrottled);
     storage.setValue(QStringLiteral("noiseFloorDbfs"), settings.noiseFloorDbfs);

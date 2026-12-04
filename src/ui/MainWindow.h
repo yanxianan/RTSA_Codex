@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/CalibrationTable.h"
 #include "core/FramePool.h"
 #include "core/RealtimeMetrics.h"
 #include "core/SpectrumPipeline.h"
@@ -84,6 +85,7 @@ public slots:
     void showShortcutsDialog();
     void showUserGuideDialog();
     void showTelemetryDialog();
+    void showCalibrationDialog();
     void setPlotTheme(int themeIndex);
     void chooseCustomThemeColor();
     void setTraceColorPreset(int presetIndex);
@@ -109,6 +111,8 @@ private slots:
     void updateSpanPlanFromHardware();
     void applyRbwPlan(int index);
     void updateRbwPlanFromHardware();
+    void applyAmplitudeUnitFromUi();
+    void updateCalibrationStatusUi();
     void updateRbwLabel();
     void updateRealtimeLabels();
     void markerToCenter();
@@ -168,6 +172,13 @@ private:
     void refreshMarkerLabels();
     void syncMenuStates();
     void configureSourceFromUi();
+    void applyCalibrationConfig(const AmplitudeCalibrationConfig& config,
+                                const QString& filePath,
+                                bool persistDefaultCopy);
+    bool sampleUncalibratedPeak(double targetFreqHz,
+                                double searchWindowHz,
+                                double& outPeakFreqHz,
+                                double& outRawDbfs) const;
     void synchronizeStartStopFromCenterSpan();
     SimulationConfig configurationFromUi() const;
     static QString formatRate(double value, const QString& suffix);
@@ -204,6 +215,7 @@ private:
     QDialog* hardwareDialog_ = nullptr;
     QSpinBox* cicRateSpin_ = nullptr;
     QSpinBox* cicTruncSpin_ = nullptr;
+    QCheckBox* autoCicTruncCheck_ = nullptr;
     QSpinBox* hbLevelSpin_ = nullptr;
     QSpinBox* maxHoldFramesSpin_ = nullptr;
     QComboBox* overlapModeCombo_ = nullptr;
@@ -242,6 +254,10 @@ private:
     QDoubleSpinBox* referenceLevelSpin_ = nullptr;
     QDoubleSpinBox* bottomLevelSpin_ = nullptr;
     QDoubleSpinBox* verticalScaleSpin_ = nullptr;
+    QComboBox* amplitudeUnitCombo_ = nullptr;
+    QLabel* calibrationStatusLabel_ = nullptr;
+    QPushButton* calibrationButton_ = nullptr;
+    QAction* calibrationAction_ = nullptr;
     QComboBox* displayViewModeCombo_ = nullptr;
     QComboBox* waterfallColormapCombo_ = nullptr;
     QSpinBox* waterfallHistorySpin_ = nullptr;
@@ -360,6 +376,8 @@ private:
     int simFftSize_ = 16384;
     int dmaFftSize_ = 1024;
     std::vector<RbwPlan> rbwPlans_;
+    AmplitudeCalibrationConfig calibrationConfig_;
+    QString calibrationFilePath_;
 
     std::uint64_t lastDisplayedPublicationSequence_ = 0;
     std::uint64_t lastLatencyPublicationSequence_ = 0;

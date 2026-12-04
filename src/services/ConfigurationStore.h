@@ -18,6 +18,11 @@ struct AppSettings {
     int dmaHbLevel = 2;
     int dmaOverlapMode = 0; // 0=Auto, 1=0%, 2=50%, 3=75%
     int dmaFftSize = 1024;  // 1024 or 4096
+    bool dmaAutoCicTrunc = true;
+    int amplitudeUnit = 0;  // 0=dBFS, 1=dBm
+    bool amplitudeCalibrationEnabled = false;
+    double externalAttenuationDb = 0.0;
+    QString calibrationFilePath;
     double sourceFrameRate = 200.0;
     bool unthrottled = false;
     double noiseFloorDbfs = -110.0;

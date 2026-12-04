@@ -1,3 +1,4 @@
+#include "core/CalibrationTable.h"
 #include "core/EnvelopeReducer.h"
 #include "core/PlRegisterMap.h"
 #include "core/RealtimeMetrics.h"
@@ -109,6 +110,9 @@ private slots:
     void plRegisterMapWritesFftSizeMode();
     void rbwPlannerChoosesClosestAndPreservesSpanOnTies();
     void v2Frame4096Matches1024AmplitudeWithPlComp();
+    void recommendedCicTruncAndGainZeroingAcrossAllSpans();
+    void calibrationTableInterpolatesAndRoundTripsCsv();
+    void pipelineAppliesFlatAndMultiPointCalibration();
 };
 
 void FrameCodecTests::parsesValidHeader()
@@ -763,6 +767,121 @@ void FrameCodecTests::v2Frame4096Matches1024AmplitudeWithPlComp()
     // 138.06 + (-190 + 12.0412) + (-12.0412) == -51.94 dBFS (matches 1024-pt exactly!)
     QVERIFY(std::abs(frame.binDb(1408U) - (-51.94F)) < 0.02F);
     QVERIFY(std::abs(frame.hardwarePeakDb() - frame.binDb(1408U)) < 1.0e-4F);
+}
+
+void FrameCodecTests::recommendedCicTruncAndGainZeroingAcrossAllSpans()
+{
+    QCOMPARE(recommendedCicTruncForRate(4U), std::uint8_t(26U));
+    QCOMPARE(recommendedCicTruncForRate(8U), std::uint8_t(31U));
+    QCOMPARE(recommendedCicTruncForRate(16U), std::uint8_t(36U));
+    QCOMPARE(recommendedCicTruncForRate(4096U), std::uint8_t(76U));
+    QCOMPARE(recommendedCicTruncForRate(8192U), std::uint8_t(80U)); // Hardware max ceiling
+
+    // CIC=1 bypass is exactly +6.0206 dB (2^16 vs 2^15).
+    QVERIFY(std::abs(datapathGainDeltaDb(1U, 31U) - 6.0205999) < 1.0e-4);
+    // Power-of-two rates 4..4096 with auto trunc have 0.000 dB gain delta.
+    for (const std::uint16_t rate : { 4U, 8U, 16U, 32U, 64U, 128U, 256U, 512U, 1024U, 2048U, 4096U }) {
+        const std::uint8_t trunc = recommendedCicTruncForRate(rate);
+        QVERIFY(std::abs(datapathGainDeltaDb(rate, trunc)) < 1.0e-6);
+        QCOMPARE(compensatedCalibrationOffsetQ16_16(rate, trunc),
+                 kPlDefaultCalibrationOffsetQ16_16);
+    }
+    // CIC=8192 hits trunc=80 ceiling -> +6.0206 dB residual; compensated 0x118 cancels it.
+    QVERIFY(std::abs(datapathGainDeltaDb(8192U, 80U) - 6.0205999) < 1.0e-4);
+    const std::int32_t comp8192 = compensatedCalibrationOffsetQ16_16(8192U, 80U);
+    const double net8192 = static_cast<double>(comp8192) / 65536.0
+        + datapathGainDeltaDb(8192U, 80U);
+    QVERIFY(std::abs(net8192 - (-190.0)) < 1.0e-3);
+
+    // CIC=1 bypass +6.0206 dB is also cancelled to -190.0 dB net.
+    const std::int32_t compBypass = compensatedCalibrationOffsetQ16_16(1U, 31U);
+    const double netBypass = static_cast<double>(compBypass) / 65536.0
+        + datapathGainDeltaDb(1U, 31U);
+    QVERIFY(std::abs(netBypass - (-190.0)) < 1.0e-3);
+}
+
+void FrameCodecTests::calibrationTableInterpolatesAndRoundTripsCsv()
+{
+    CalibrationTable table;
+    std::string err;
+    // Minimal user-authored MHz CSV with comments & out-of-order rows.
+    const std::string userCsv =
+        "# Bench test\n"
+        "frequency_mhz,correction_db\n"
+        "2000,4.0\n"
+        "1000,2.0\n";
+    QVERIFY2(table.loadFromCsvString(userCsv, err), err.c_str());
+    QCOMPARE(table.size(), std::size_t(2U));
+    QVERIFY(!table.isFlat());
+    QVERIFY(std::abs(table.evaluateCorrectionDb(500.0e6) - 2.0) < 1.0e-6);  // low clamp
+    QVERIFY(std::abs(table.evaluateCorrectionDb(1500.0e6) - 3.0) < 1.0e-6); // midpoint
+    QVERIFY(std::abs(table.evaluateCorrectionDb(2500.0e6) - 4.0) < 1.0e-6); // high clamp
+
+    // Round-trip through full 4-column CSV format.
+    table.setNotes("ZU47DR RFADC0");
+    const std::string exported = table.toCsvString();
+    CalibrationTable reloaded;
+    QVERIFY2(reloaded.loadFromCsvString(exported, err), err.c_str());
+    QCOMPARE(reloaded.size(), std::size_t(2U));
+    QCOMPARE(reloaded.notes(), std::string("ZU47DR RFADC0"));
+    QVERIFY(std::abs(reloaded.evaluateCorrectionDb(1500.0e6) - 3.0) < 1.0e-4);
+}
+
+void FrameCodecTests::pipelineAppliesFlatAndMultiPointCalibration()
+{
+    SpectrumPipeline pipeline;
+
+    auto makeLogFrame = []() {
+        auto frame = std::make_shared<SpectrumFrame>();
+        frame->metadata.sequence = 1U;
+        frame->metadata.centerFrequencyHz = 1.5e9;
+        frame->metadata.spanHz = 1.0e9; // 1.0 GHz .. 2.0 GHz
+        frame->metadata.binCount = 4U;
+        frame->metadata.calibrationOffsetDb = -190.0;
+        frame->metadata.normalizationDb = 0.0;
+        frame->metadata.unit = AmplitudeUnit::Dbfs;
+        frame->metadata.calibrated = false;
+        frame->metadata.hasRealtimeMeta = true;
+        frame->metadata.peakBin = 3U;
+        frame->metadata.peakLogDb001 = 15000; // -40.00 dBFS raw
+        frame->logBins = { 15000, 15000, 15000, 15000 }; // all -40.00 dBFS
+        return frame;
+    };
+
+    // Uncalibrated baseline
+    QVERIFY(pipeline.submit(makeLogFrame()));
+    auto base = pipeline.latest();
+    QVERIFY(base != nullptr);
+    QCOMPARE(base->metadata.unit, AmplitudeUnit::Dbfs);
+    QVERIFY(!base->metadata.calibrated);
+    QVERIFY(std::abs(base->binDb(0) - (-40.0F)) < 0.02F);
+
+    // Apply multi-point slope: 1.0 GHz -> +2.0 dB, 2.0 GHz -> +6.0 dB, plus +10 dB ext atten.
+    // Bin centers: 1.125 GHz (+2.5), 1.375 GHz (+3.5), 1.625 GHz (+4.5), 1.875 GHz (+5.5).
+    AmplitudeCalibrationConfig cal;
+    cal.enabled = true;
+    cal.displayUnit = AmplitudeUnit::Dbm;
+    cal.externalAttenuationDb = 10.0;
+    cal.table.setPoints({
+        CalibrationPoint { 1.0e9, 2.0, -22.0, -20.0, true },
+        CalibrationPoint { 2.0e9, 6.0, -26.0, -20.0, true }
+    });
+    pipeline.setAmplitudeCalibration(cal);
+
+    // Immediate re-projection on paused latest frame!
+    auto calFrame = pipeline.latest();
+    QVERIFY(calFrame != nullptr);
+    QCOMPARE(calFrame->metadata.unit, AmplitudeUnit::Dbm);
+    QVERIFY(calFrame->metadata.calibrated);
+    QVERIFY(std::abs(calFrame->binDb(0) - (-40.0F + 2.5F + 10.0F)) < 0.05F);
+    QVERIFY(std::abs(calFrame->binDb(3) - (-40.0F + 5.5F + 10.0F)) < 0.05F);
+    QVERIFY(std::abs(calFrame->hardwarePeakDb() - calFrame->binDb(3)) < 0.05F);
+
+    // Uncalibrated snapshot stays untouched at -40.00 dBFS for re-calibration!
+    auto rawFrame = pipeline.latestUncalibrated();
+    QVERIFY(rawFrame != nullptr);
+    QCOMPARE(rawFrame->metadata.unit, AmplitudeUnit::Dbfs);
+    QVERIFY(std::abs(rawFrame->binDb(3) - (-40.0F)) < 0.02F);
 }
 
 } // namespace rtsa

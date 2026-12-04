@@ -62,10 +62,27 @@ inline constexpr PlCalibrationProfile kPlCalibrationProfile {};
 
 inline constexpr double kPlAdcSampleRateHz = 312.5e6;
 inline constexpr double kPlDdsEffectiveSampleRateHz = 1.25e9;
+inline constexpr std::int32_t kPlDefaultCalibrationOffsetQ16_16 = -12451840; // -190.0 dB
+// In dec_filter_bank.v, CIC bypass outputs {poly_data_out, 16'd0} (gain 2^16),
+// while the reference CIC=8, trunc=31 profile has gain 8^5 = 2^15 (+6.0206 dB).
+inline constexpr double kPlCicBypassGainDeltaDb = 6.0205999132796240;
 
 std::uint32_t ddsPhaseStepWord(double frequencyHz) noexcept;
 double ddsFrequencyFromPhaseStep(std::uint32_t phaseStep) noexcept;
 std::uint16_t normalizeCicRate(std::uint16_t cicRate) noexcept;
+// Recommended 5-stage CIC truncation bit index to keep digital gain aligned
+// with the reference profile (CIC=8 -> 31) and prevent fixed-point saturation.
+std::uint8_t recommendedCicTruncForRate(std::uint16_t cicRate) noexcept;
+// Exact digital gain difference (in dB) relative to the reference CIC=8/trunc=31
+// profile, including the +6.0206 dB bypass step when cicRate==1 and any residual
+// gain when cicRate is non-power-of-two or hits the trunc<=80 ceiling (CIC=8192).
+double datapathGainDeltaDb(std::uint16_t cicRate, std::uint8_t cicTrunc) noexcept;
+// Calibration offset (Q16.16) to write into PL register 0x118 so every Span/CIC
+//档位 maintains 0.00 dB relative digital gain drift.
+std::int32_t compensatedCalibrationOffsetQ16_16(
+    std::uint16_t cicRate,
+    std::uint8_t cicTrunc,
+    std::int32_t baseOffsetQ16_16 = kPlDefaultCalibrationOffsetQ16_16) noexcept;
 // cicRate==1 means CIC bypass; HB still applies 2^hbLevel decimation.
 double plDecimatedSampleRateHz(std::uint16_t cicRate,
                                std::uint8_t hbLevel) noexcept;
